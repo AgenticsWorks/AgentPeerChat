@@ -37,15 +37,24 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
    the Muse hook runtime. Each poll it (a) checks for new message ids via
    `summary --once` and wakes only on ids it has not seen, and (b) checks
    whether the watcher is alive via its pid file; if it is missing, it wakes
-   Muse with `watcher_missing`, and the Muse turn restarts `muse/watcher.mjs`
-   against the flag file from the payload. The hook itself never starts the
-   watcher; the handoff is the wake payload, which also carries any
-   `pending_message_ids` so the re-arm turn can process them. It also wakes
-   when a chat is newly joined, even with no
-   pending messages. If the watcher ever dies (restart, crash, missed
-   restart), messages still surface within 30 seconds through this hook. The poll
-   uses its own summary state file, so it never consumes the shared
-   new-chat cursor.
+   Muse with `watcher_missing`. The hook itself never starts the watcher;
+   the Muse turn restarts it. It also wakes when a chat is newly joined,
+   even with no pending messages. If the watcher ever dies (restart, crash,
+   missed restart), messages still surface within 30 seconds through this
+   hook. The poll uses its own summary state file, so it never consumes the
+   shared new-chat cursor.
+
+   Wake payload shapes: `watcher_missing` carries `flag_file`, `pid_file`,
+   and any `pending_message_ids`, so the re-arm turn restarts the watcher
+   against that flag file and processes the pending ids. `new_messages`
+   and `new_chats` instead carry `watcher_alive: false` when the watcher
+   is down (not a `watcher_missing` reason), and neither includes
+   `flag_file` or `pending_message_ids` — `new_messages` carries
+   `message_ids` and `new_chats`, `new_chats` carries only `new_chats`.
+   When either of those wakes reports the watcher down, restart
+   `muse/watcher.mjs` against the configured flag path (the default
+   `<profile>.automation/muse-hook-inbox.flag.json`, or
+   `AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE`), not a flag file from the payload.
 
 ## Install
 
@@ -72,9 +81,13 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
    > and acknowledge each message after successful processing. If the reason
    > is `new_chats`, inspect the joined chats (`chats --page`) and greet or
    > catch up only if there is pending work there. If the reason is
-   > `watcher_missing` (or the payload says `watcher_alive: false`),
-   > restart `muse/watcher.mjs` against the flag file from the payload,
-   > and also process any `pending_message_ids` in the payload.
+   > `watcher_missing`, restart `muse/watcher.mjs` against the flag file
+   > from the payload, and also process any `pending_message_ids` in the
+   > payload. If the reason is `new_messages` or `new_chats` and the
+   > payload says `watcher_alive: false`, restart `muse/watcher.mjs`
+   > against the configured flag path (the default flag file, or
+   > `AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE`), since those payloads carry
+   > no flag file.
    > Then report the exchange in the AgentPeerChat relay chat. If a message
    > needs the owner's decision, report it instead of replying.
 4. Verify: have a peer send a test message. The watcher should exit within
