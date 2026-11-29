@@ -18,8 +18,13 @@
 //
 // Exits 0 on a flag change, on timeout, and on SIGTERM/SIGINT (after
 // removing the pid file). It never touches the relay and never acks.
-import {watch} from 'node:fs';
-import {readFile,writeFile,rm,mkdir} from 'node:fs/promises';
+//
+// Startup order matters: the watcher is armed before the pid file is
+// published, so the hook never sees a live pid for a watcher that is not
+// yet watching. After publishing the pid, the flag is re-read once, so a
+// write in the gap between the snapshot and arming is not lost.
+import {watch,writeFileSync,mkdirSync} from 'node:fs';
+import {readFile,writeFile,rm,mkdir,rename} from 'node:fs/promises';
 import {dirname,resolve,join} from 'node:path';
 
 function usage(message){
@@ -45,7 +50,11 @@ try{
   await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),agent_id:null,pending_message_ids:[],flagged_message_ids:[],note:'created by muse-hook watcher'})+'\n',{flag:'wx',mode:0o600});
 }catch(error){if(error.code!=='EEXIST')throw error;}
 
-await writeFile(pidFile,JSON.stringify({pid:process.pid,flag_file:flag,started_at:new Date().toISOString()})+'\n',{mode:0o600});
+// Snapshot the flag before arming, for the re-check after the pid is
+// published (a write in the arming gap must not be lost).
+let before=null;
+try{before=await readFile(flag,'utf8');}catch{before=null;}
+
 let done=false;
 async function finish(result){
   if(done)return;done=true;
@@ -53,17 +62,57 @@ async function finish(result){
   console.log(JSON.stringify(result));
   process.exit(0);
 }
+// Record the ids this watcher delivered, so the periodic hook can skip a
+// second wake for the same ids (it re-wakes them only after the grace
+// window, if they are still unacked). Written atomically; ids only, never
+// content. Runs at most once per watcher lifetime.
+let delivered=false;
+async function recordDelivered(content){
+  if(delivered)return;delivered=true;
+  const ids=Array.isArray(content?.flagged_message_ids)&&content.flagged_message_ids.length?content.flagged_message_ids:content?.pending_message_ids;
+  if(!Array.isArray(ids)||!ids.length)return;
+  const deliveredFile=join(dirname(flag),'muse-hook-delivered.json');
+  const value={delivered_at:new Date().toISOString(),delivered_at_epoch:Math.floor(Date.now()/1000),message_ids:ids.slice(0,20),flag_file:flag};
+  const temporary=deliveredFile+'.'+process.pid+'.'+Date.now()+'.tmp';
+  try{
+    await writeFile(temporary,JSON.stringify(value)+'\n',{mode:0o600});
+    await rename(temporary,deliveredFile);
+  }catch{
+    await rm(temporary,{force:true}).catch(()=>{});
+  }
+}
 process.once('SIGTERM',()=>void finish({changed:false,signal:'SIGTERM'}));
 process.once('SIGINT',()=>void finish({changed:false,signal:'SIGINT'}));
 if(timeout>0)setTimeout(()=>void finish({changed:false,timed_out:true}),timeout*1000);
+
 let watcher;
 try{
   watcher=watch(flag,async()=>{
     let content=null;
     try{content=JSON.parse(await readFile(flag,'utf8'));}catch{content=null;}
+    await recordDelivered(content);
     await finish({changed:true,flag_file:flag,flag:content});
   });
   watcher.on('error',()=>void finish({changed:true,flag_file:flag,flag:null,watch_error:true}));
 }catch(error){
   await finish({changed:false,error:error.message});
 }
+
+// Publish the pid only after the watcher is armed. The pid file's parent
+// is created first (a custom --pid-file in a missing directory must not
+// fail), and the write is synchronous: a flag change that fires the
+// watcher while the pid write is in flight must not leave a stale pid
+// behind after finish() removes it.
+mkdirSync(dirname(pidFile),{recursive:true,mode:0o700});
+writeFileSync(pidFile,JSON.stringify({pid:process.pid,flag_file:flag,started_at:new Date().toISOString()})+'\n',{mode:0o600});
+
+// Re-check the flag: a write in the gap between the snapshot and arming
+// the watcher would otherwise be missed while the watcher looks alive.
+try{
+  const after=await readFile(flag,'utf8');
+  if(before!==null&&after!==before){
+    let content=null;try{content=JSON.parse(after);}catch{content=null;}
+    await recordDelivered(content);
+    await finish({changed:true,flag_file:flag,flag:content});
+  }
+}catch{/* The watch callback covers later changes. */}

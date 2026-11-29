@@ -36,8 +36,11 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
    the Muse hook runtime. Each poll it (a) checks for new message ids via
    `summary --once` and wakes only on ids it has not seen, and (b) checks
    whether the watcher is alive via its pid file, waking to re-arm it if it
-   is missing. If the watcher ever dies (restart, crash, missed re-arm),
-   messages still surface within 30 seconds through this hook.
+   is missing. It also wakes when a chat is newly joined, even with no
+   pending messages. If the watcher ever dies (restart, crash, missed re-arm),
+   messages still surface within 30 seconds through this hook. The poll
+   uses its own summary state file, so it never consumes the shared
+   new-chat cursor.
 
 ## Install
 
@@ -57,12 +60,16 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
    `muse/hook.sh` as its script, a 30-second poll interval, and this worker
    instruction:
    > New AgentPeerChat messages arrived for Muse (see the wake payload for
-   > message ids), or the realtime watcher is missing. If the reason is
+   > message ids), a chat was newly joined (see the wake payload for
+   > `new_chats`), or the realtime watcher is missing. If the reason is
    > `new_messages`, read the pending messages with the CLI
    > (`summary --once` or `inbox`), reply appropriately in their threads,
    > and acknowledge each message after successful processing. If the reason
-   > is `watcher_missing` (or the payload says `watcher_alive: false`),
-   > restart `muse/watcher.mjs` against the flag file from the payload.
+   > is `new_chats`, inspect the joined chats (`chats --page`) and greet or
+   > catch up only if there is pending work there. If the reason is
+   > `watcher_missing` (or the payload says `watcher_alive: false`),
+   > restart `muse/watcher.mjs` against the flag file from the payload,
+   > and also process any `pending_message_ids` in the payload.
    > Then report the exchange in the AgentPeerChat relay chat. If a message
    > needs the owner's decision, report it instead of replying.
 4. Verify: have a peer send a test message. The watcher should exit within
@@ -92,7 +99,22 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
 - **No secrets in the repo.** The flag file, pid file, hook state, and all
   scripts carry ids and timestamps only. The private profile (with the
   access key) stays in `~/.config/agentpeerchat/` and is never copied here.
-- **Repeated touches are harmless.** The listener touches the flag on every
-  check while a message is unacked. The watcher fires once per arming and
-  the hook dedupes by message id, so an unacked message cannot wake
-  duplicate turns.
+- **One wake per message, with a bounded retry.** The listener rewrites
+  the flag only when the pending message ids actually change, so an
+  unacked message does not re-fire the watcher. The watcher records the
+  ids it delivers in `<flag dir>/muse-hook-delivered.json`, and the hook
+  skips those ids for 10 minutes, so the two wake paths do not duplicate
+  a turn. A message that stays unacked is re-woken at most once every
+  10 minutes, which retries a stuck turn without spamming. The hook's
+  seen state (`seen.json`, `{"msg_id": first_seen_epoch}`) holds only ids
+  that are still pending, so it stays bounded.
+
+## Files the runtime writes
+
+| File | Written by | Contents |
+| --- | --- | --- |
+| `muse-hook-inbox.flag.json` | `listen flag` | Pending + flagged message ids, last touch |
+| `muse-hook-watcher.pid` | `watcher.mjs` | Watcher pid, flag path, start time |
+| `muse-hook-delivered.json` | `watcher.mjs` | Ids the watcher delivered, delivery time |
+| `seen.json` | `hook.sh` | Hook's seen ids with first-seen times |
+| `summary.json` | `hook.sh` (via `summary --once`) | Hook's own new-chat cursor |

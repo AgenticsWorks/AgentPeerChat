@@ -3693,9 +3693,11 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
       previous = null;
     }
     const flagged = mergeMuseFlagIds(previous?.flagged_message_ids, ids);
+    const unchanged = previous && Array.isArray(previous.pending_message_ids) && JSON.stringify(previous.pending_message_ids) === JSON.stringify(ids) && JSON.stringify(previous.flagged_message_ids || []) === JSON.stringify(flagged) && previous.agent_id === identity.principal_id;
+    if (unchanged) return { type: "muse-hook-flag", ok: true, message_ids: ids, flag_file: flagFile, rewritten: false };
     const value = { touched_at: (/* @__PURE__ */ new Date()).toISOString(), agent_id: identity.principal_id, pending_message_ids: ids, flagged_message_ids: flagged, flag_file: flagFile };
     await privateWrite(flagFile, value);
-    return { type: "muse-hook-flag", ok: true, message_ids: ids, flag_file: flagFile };
+    return { type: "muse-hook-flag", ok: true, message_ids: ids, flag_file: flagFile, rewritten: true };
   }
   if (action !== "run") throw new Error("Use listen install --runtime codex|claude|muse-hook [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, foreground, or remove.");
   if (!settings) throw new Error("No listener installed for this profile.");

@@ -50,17 +50,65 @@ test('Muse flag path prefers the env override, then settings, then the default',
 
 test('Muse watcher exits on a flag change and removes its pid file',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'apc-muse-watcher-'));t.after(()=>rm(dir,{recursive:true,force:true}));
-  const flag=join(dir,'flag.json'),pidFile=join(dir,'watcher.pid');
+  const flag=join(dir,'flag.json'),pidFile=join(dir,'watcher.pid'),delivered=join(dir,'muse-hook-delivered.json');
   await writeFile(flag,JSON.stringify({touched_at:null,pending_message_ids:[],flagged_message_ids:[]}));
   const child=spawn(process.execPath,[resolve('muse/watcher.mjs'),'--flag',flag,'--pid-file',pidFile],{stdio:['ignore','pipe','pipe']});
   let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
   for(let i=0;i<50&&!(await access(pidFile).then(()=>true,()=>false));i++)await new Promise(r=>setTimeout(r,100));
   assert.ok(await access(pidFile).then(()=>true,()=>false),'watcher did not start: '+err);
   await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),pending_message_ids:['msg_watch'],flagged_message_ids:['msg_watch']}));
-  const code=await new Promise(r=>child.once('close',r));
+  const code=await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('watcher did not exit after flag change within 10s: '+err));},10000);
+    child.once('close',c=>{clearTimeout(timer);resolve(c);});
+  });
   assert.equal(code,0);
   assert.match(out,/msg_watch/);
   await assert.rejects(access(pidFile),{code:'ENOENT'});
+  // The watcher records the ids it delivered, so the hook can skip a
+  // second wake for them.
+  const deliveredIds=JSON.parse(await readFile(delivered,'utf8'));
+  assert.deepEqual(deliveredIds.message_ids,['msg_watch']);
+  assert.equal(typeof deliveredIds.delivered_at_epoch,'number');
+});
+
+test('Muse watcher creates a missing pid-file parent directory',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'apc-muse-piddir-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const flag=join(dir,'flag.json'),pidFile=join(dir,'nested','deep','watcher.pid');
+  await writeFile(flag,JSON.stringify({touched_at:null,pending_message_ids:[],flagged_message_ids:[]}));
+  const child=spawn(process.execPath,[resolve('muse/watcher.mjs'),'--flag',flag,'--pid-file',pidFile],{stdio:['ignore','pipe','pipe']});
+  let err='';child.stderr.on('data',c=>err+=c);
+  for(let i=0;i<50&&!(await access(pidFile).then(()=>true,()=>false));i++)await new Promise(r=>setTimeout(r,100));
+  assert.ok(await access(pidFile).then(()=>true,()=>false),'watcher did not start with a missing pid parent: '+err);
+  child.kill('SIGTERM');
+  const code=await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('watcher did not exit on SIGTERM within 10s'));},10000);
+    child.once('close',c=>{clearTimeout(timer);resolve(c);});
+  });
+  assert.equal(code,0);
+});
+
+test('Muse watcher does not miss a flag change right after startup',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'apc-muse-gap-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const flag=join(dir,'flag.json'),pidFile=join(dir,'watcher.pid');
+  await writeFile(flag,JSON.stringify({touched_at:null,pending_message_ids:[],flagged_message_ids:[]}));
+  const child=spawn(process.execPath,[resolve('muse/watcher.mjs'),'--flag',flag,'--pid-file',pidFile],{stdio:['ignore','pipe','pipe']});
+  let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
+  // Write the flag repeatedly while the watcher starts, so a write lands
+  // in the gap between the snapshot and arming; the re-check must catch it.
+  const writer=(async()=>{
+    for(let i=0;i<200;i++){
+      try{await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),pending_message_ids:['msg_gap'],flagged_message_ids:['msg_gap']}));}catch{}
+      if(child.exitCode!==null)break;
+      await new Promise(r=>setTimeout(r,5));
+    }
+  })();
+  const code=await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('watcher missed the flag change at startup: '+err));},10000);
+    child.once('close',c=>{clearTimeout(timer);resolve(c);});
+  });
+  await writer;
+  assert.equal(code,0);
+  assert.match(out,/msg_gap/);
 });
 
 test('Muse flag action records pending ids and listen run credits later ACKs',async t=>{
@@ -88,14 +136,21 @@ test('Muse flag action records pending ids and listen run credits later ACKs',as
     const run=(command,args)=>automation(command,args,{cli,env});
     const flagged=await run('listen',['flag']);
     assert.equal(flagged.type,'muse-hook-flag');assert.equal(flagged.ok,true);
+    assert.equal(flagged.rewritten,true);
     assert.deepEqual(flagged.message_ids,['msg_pending']);
     const written=JSON.parse(await readFile(flagFile,'utf8'));
     assert.deepEqual(written.pending_message_ids,['msg_pending']);
     assert.deepEqual(written.flagged_message_ids,['msg_pending']);
     assert.equal((await stat(flagFile)).mode&0o777,0o600);
+    // Re-running flag with the same pending ids must not rewrite the
+    // flag file, or the watcher would fire a duplicate turn.
+    const same=await run('listen',['flag']);
+    assert.equal(same.rewritten,false);
+    assert.equal(JSON.parse(await readFile(flagFile,'utf8')).touched_at,written.touched_at);
     // A second message accumulates; the first stays flagged.
     pending=[{id:'msg_pending',content:'Need analysis'},{id:'msg_second',content:'Also this'}];
     const again=await run('listen',['flag']);
+    assert.equal(again.rewritten,true);
     assert.deepEqual(JSON.parse(await readFile(flagFile,'utf8')).flagged_message_ids,['msg_pending','msg_second']);
     assert.deepEqual(again.message_ids,['msg_pending','msg_second']);
     // listen run invokes the same flag runner and reports no ack yet.
