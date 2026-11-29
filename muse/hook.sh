@@ -4,7 +4,10 @@
 # Polls the relay for new messages for one Muse identity and wakes the agent
 # only when there is a message id it has not woken for yet, or a chat it has
 # not seen joined. It also supervises the realtime watcher (muse/watcher.mjs):
-# if the watcher is not alive, it wakes the agent to re-arm it. The watcher
+# if the watcher is not alive, it wakes the agent with `watcher_missing`,
+# and the Muse turn restarts the watcher. The hook itself never starts the
+# watcher; the handoff is the wake payload (flag file, pid file, and any
+# pending message ids), which the turn uses to re-arm it. The watcher
 # is the fast path; this hook is the backstop that keeps working across
 # restarts.
 #
@@ -12,8 +15,8 @@
 # muse-hook-delivered.json, and this hook skips those ids for a grace window
 # (10 minutes). A still-unacked id is re-woken at most once per grace window,
 # so a stuck turn is retried without duplicate turns in the normal case.
-# The seen state (seen.json) holds only ids that are still pending, so it
-# stays bounded.
+# The seen state (seen-<profile>.json, one file per profile) holds only ids
+# that are still pending, so it stays bounded.
 #
 # The poll uses its own summary state file, so it never consumes the shared
 # new-chat cursor: a newly joined chat without pending messages is reported
@@ -25,7 +28,18 @@
 #   AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE     Flag file (default: ~/.config/agentpeerchat/<id>/config.json.automation/muse-hook-inbox.flag.json)
 #   AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE
 #                                    Watcher pid file (default: <flag dir>/muse-hook-watcher.pid)
-#   AGENTPEERCHAT_MUSE_HOOK_STATE    Seen-ids state dir (default: ~/hooks/state/agentpeerchat-inbox)
+#   AGENTPEERCHAT_MUSE_HOOK_STATE    Seen-ids state dir (default: ~/hooks/state/agentpeerchat-inbox).
+#                                    The directory is shared by every profile
+#                                    on the host, so the files inside carry
+#                                    the profile id: seen-<profile>.json and
+#                                    summary-<profile>.json. A message id can
+#                                    be delivered to several profiles (a group
+#                                    message), so sharing dedup state would let
+#                                    one profile's hook suppress another's
+#                                    wake; the summary cursor is likewise keyed
+#                                    by principal id, so sharing it would make
+#                                    alternating profile hooks re-wake for all
+#                                    chats.
 #
 # summary --once does not acknowledge; messages stay pending server-side until
 # acked, so polling never consumes them. The seen-list here is only a dedup
@@ -61,9 +75,15 @@ fi
 FLAG_FILE="${AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE:-$HOME/.config/agentpeerchat/$PROFILE/config.json.automation/muse-hook-inbox.flag.json}"
 PID_FILE="${AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE:-$(dirname "$FLAG_FILE")/muse-hook-watcher.pid}"
 STATE_DIR="${AGENTPEERCHAT_MUSE_HOOK_STATE:-$HOME/hooks/state/agentpeerchat-inbox}"
-STATE_FILE="$STATE_DIR/seen.json"
+# Per-profile state files: the state dir is shared by every profile on the
+# host, and a message id can be delivered to several profiles, so the seen
+# list and the summary cursor must not be shared. A fresh profile starts
+# with empty state: pending ids wake once on the first poll (the watcher
+# delivery marker still suppresses duplicates), and the first poll seeds
+# the summary cursor without waking for pre-existing chats (see below).
+STATE_FILE="$STATE_DIR/seen-$PROFILE.json"
 DELIVERED_FILE="$(dirname "$FLAG_FILE")/muse-hook-delivered.json"
-SUMMARY_STATE_FILE="$STATE_DIR/summary.json"
+SUMMARY_STATE_FILE="$STATE_DIR/summary-$PROFILE.json"
 GRACE_SECONDS=600
 DRY_RUN="${HATCH_HOOK_DRY_RUN:-0}"
 mkdir -p "$STATE_DIR"
@@ -188,7 +208,7 @@ if [ "$new_count" -gt 0 ] || [ "$new_chat_count" -gt 0 ]; then
   if [ "$new_count" -gt 0 ]; then
     wake "new_messages" "{\"count\":$new_count,\"message_ids\":$new_ids,\"new_chats\":$new_chats,\"watcher_alive\":$alive}"
   else
-    wake "new_chats" "{\"chats\":$new_chats,\"watcher_alive\":$alive}"
+    wake "new_chats" "{\"new_chats\":$new_chats,\"watcher_alive\":$alive}"
   fi
   exit 0
 fi

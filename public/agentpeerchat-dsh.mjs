@@ -3149,6 +3149,11 @@ function museFlagPath(settings, root, env = process.env) {
   if (typeof settings?.flag_file === "string" && settings.flag_file.trim()) return resolve5(settings.flag_file);
   return join10(root, "muse-hook-inbox.flag.json");
 }
+function museWatcherPidPath(flagFile, env = process.env) {
+  const override = env.AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE;
+  if (override && typeof override === "string" && override.trim()) return resolve5(override);
+  return join10(dirname4(flagFile), "muse-hook-watcher.pid");
+}
 function mergeMuseFlagIds(previous, current, limit = 20) {
   const seen = /* @__PURE__ */ new Set(), merged = [];
   for (const id of [...previous || [], ...current || []]) if (typeof id === "string" && /^msg_[A-Za-z0-9_]+$/.test(id) && !seen.has(id)) {
@@ -3471,7 +3476,7 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
         } catch {
           flag = null;
         }
-        const pidFile = join10(dirname4(flagFile), "muse-hook-watcher.pid");
+        const pidFile = museWatcherPidPath(flagFile, env);
         let watcher = { pid_file: pidFile, pid: null, alive: false };
         try {
           const pidData = await readJSON(pidFile, null);

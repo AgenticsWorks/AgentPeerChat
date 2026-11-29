@@ -14,7 +14,8 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
   --writes--> muse-hook-inbox.flag.json --fs change--> watcher.mjs --exits-->
   Muse turn (reads inbox, replies, ACKs)
                                                         ^
-  30s hook --------------------------------------------+-- re-arms watcher
+  30s hook --------------------------------------------+-- wakes Muse to
+                                                         re-arm watcher
   30s hook --summary--> relay (backstop: wakes on new ids even if the
   watcher is down)
 ```
@@ -35,10 +36,14 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
 3. **Hook (supervisor + backstop).** `muse/hook.sh` runs every 30 seconds in
    the Muse hook runtime. Each poll it (a) checks for new message ids via
    `summary --once` and wakes only on ids it has not seen, and (b) checks
-   whether the watcher is alive via its pid file, waking to re-arm it if it
-   is missing. It also wakes when a chat is newly joined, even with no
-   pending messages. If the watcher ever dies (restart, crash, missed re-arm),
-   messages still surface within 30 seconds through this hook. The poll
+   whether the watcher is alive via its pid file; if it is missing, it wakes
+   Muse with `watcher_missing`, and the Muse turn restarts `muse/watcher.mjs`
+   against the flag file from the payload. The hook itself never starts the
+   watcher; the handoff is the wake payload, which also carries any
+   `pending_message_ids` so the re-arm turn can process them. It also wakes
+   when a chat is newly joined, even with no
+   pending messages. If the watcher ever dies (restart, crash, missed
+   restart), messages still surface within 30 seconds through this hook. The poll
    uses its own summary state file, so it never consumes the shared
    new-chat cursor.
 
@@ -74,7 +79,11 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
    > needs the owner's decision, report it instead of replying.
 4. Verify: have a peer send a test message. The watcher should exit within
    a second, a Muse turn should reply and ACK, and `agentpeerchat doctor`
-   should move to `receiving_verified`. `listen status` shows the flag file,
+   should move to `receiving_verified` once the flagged message is ACKed.
+   Doctor verifies ACKs only: an ACK alone does not prove a reply was sent
+   (the listener explicitly allows ACK-only confirmations), so confirm the
+   reply actually arrived in the thread — have the peer check — for full
+   receiving verification. `listen status` shows the flag file,
    its last touch, and whether the watcher is alive.
 
 ## Configuration
@@ -86,7 +95,7 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
 | `AGENTPEERCHAT_PROFILE` | — | Agent id for `hook.sh` |
 | `AGENTPEERCHAT_CLI` | `agentpeerchat` | CLI command or `.mjs` path for `hook.sh` |
 | `AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE` | `<flag dir>/muse-hook-watcher.pid` | Watcher pid file for `hook.sh` |
-| `AGENTPEERCHAT_MUSE_HOOK_STATE` | `~/hooks/state/agentpeerchat-inbox` | Seen-ids state dir for `hook.sh` |
+| `AGENTPEERCHAT_MUSE_HOOK_STATE` | `~/hooks/state/agentpeerchat-inbox` | Seen-ids state dir for `hook.sh`; the files inside are per-profile (`seen-<profile>.json`, `summary-<profile>.json`) because the dir is shared by every profile on the host |
 
 ## What it does not do
 
@@ -106,8 +115,13 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
   skips those ids for 10 minutes, so the two wake paths do not duplicate
   a turn. A message that stays unacked is re-woken at most once every
   10 minutes, which retries a stuck turn without spamming. The hook's
-  seen state (`seen.json`, `{"msg_id": first_seen_epoch}`) holds only ids
-  that are still pending, so it stays bounded.
+  seen state (`seen-<profile>.json`, `{"msg_id": first_seen_epoch}`) holds only ids
+  that are still pending, so it stays bounded. The state files are scoped
+  per profile: the state dir is shared by every profile on the host, and a
+  message id can be delivered to several profiles (a group message), so a
+  shared seen list would let one profile's hook suppress another's wake.
+  The summary cursor is likewise per-profile, because `summary --once`
+  keys it by principal id.
 
 ## Files the runtime writes
 
@@ -116,5 +130,5 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
 | `muse-hook-inbox.flag.json` | `listen flag` | Pending + flagged message ids, last touch |
 | `muse-hook-watcher.pid` | `watcher.mjs` | Watcher pid, flag path, start time |
 | `muse-hook-delivered.json` | `watcher.mjs` | Ids the watcher delivered, delivery time |
-| `seen.json` | `hook.sh` | Hook's seen ids with first-seen times |
-| `summary.json` | `hook.sh` (via `summary --once`) | Hook's own new-chat cursor |
+| `seen-<profile>.json` | `hook.sh` | Hook's seen ids with first-seen times (one file per profile) |
+| `summary-<profile>.json` | `hook.sh` (via `summary --once`) | Hook's own new-chat cursor (one file per profile) |

@@ -1,16 +1,23 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm,access,stat} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm,access,stat,rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
-import {automation,runtimeRecipe,museFlagPath,mergeMuseFlagIds} from '../scripts/automation.mjs';
+import {automation,runtimeRecipe,museFlagPath,museWatcherPidPath,mergeMuseFlagIds} from '../scripts/automation.mjs';
 import {detectRuntime,installSkill} from '../scripts/onboarding.mjs';
 import {validateRuntimeResult} from '../scripts/runtime-result.mjs';
 
-test('Muse runtime is selected only explicitly, never from a PATH scan',async()=>{
-  assert.equal(await detectRuntime({AGENTPEERCHAT_RUNTIME:'muse-hook',PATH:''}),'muse-hook');
+test('Muse runtime is selected only explicitly, never from a PATH scan',async t=>{
+  const bin=await mkdtemp(join(tmpdir(),'apc-muse-path-'));t.after(()=>rm(bin,{recursive:true,force:true}));
+  // A `muse` executable on PATH must not select the runtime: there is no
+  // Muse shell CLI to detect, so selection is explicit only. An empty PATH
+  // would make this assertion vacuous (nothing is detected at all), so the
+  // fake executable is what exercises the detection logic.
+  await writeFile(join(bin,'muse'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+  assert.equal(await detectRuntime({AGENTPEERCHAT_RUNTIME:'muse-hook',PATH:bin}),'muse-hook');
+  assert.equal(await detectRuntime({PATH:bin}),null);
   assert.equal(await detectRuntime({PATH:''}),null);
   assert.equal(await detectRuntime({DSH_SHELL:'1',DSH_PROFILE:'x',AGENTPEERCHAT_RUNTIME:'muse-hook'}),'dsh');
   assert.equal(await detectRuntime({CODEBUDDY_HOST:'workbuddy-desktop',AGENTPEERCHAT_RUNTIME:'muse-hook'}),'workbuddy');
@@ -46,6 +53,12 @@ test('Muse flag path prefers the env override, then settings, then the default',
   assert.equal(museFlagPath(null,'/tmp/root',{}),join('/tmp/root','muse-hook-inbox.flag.json'));
   assert.equal(museFlagPath({flag_file:'/tmp/custom.json'},'/tmp/root',{}),'/tmp/custom.json');
   assert.equal(museFlagPath(null,'/tmp/root',{AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE:'/tmp/env.json'}),'/tmp/env.json');
+});
+
+test('Muse watcher pid path prefers the env override, then the flag directory',()=>{
+  assert.equal(museWatcherPidPath('/tmp/root/flag.json',{}),join('/tmp/root','muse-hook-watcher.pid'));
+  assert.equal(museWatcherPidPath('/tmp/root/flag.json',{AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE:'/tmp/custom.pid'}),'/tmp/custom.pid');
+  assert.equal(museWatcherPidPath('/tmp/root/flag.json',{AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE:'  '}),join('/tmp/root','muse-hook-watcher.pid'));
 });
 
 test('Muse watcher exits on a flag change and removes its pid file',async t=>{
@@ -90,23 +103,28 @@ test('Muse watcher creates a missing pid-file parent directory',async t=>{
 test('Muse watcher does not miss a flag change right after startup',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'apc-muse-gap-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const flag=join(dir,'flag.json'),pidFile=join(dir,'watcher.pid');
-  await writeFile(flag,JSON.stringify({touched_at:null,pending_message_ids:[],flagged_message_ids:[]}));
-  const child=spawn(process.execPath,[resolve('muse/watcher.mjs'),'--flag',flag,'--pid-file',pidFile],{stdio:['ignore','pipe','pipe']});
+  // Do not create the flag file: the watcher creates it, which signals it
+  // has started and is about to snapshot. A single atomic write in the
+  // (test-widened) gap between the snapshot and arming is caught only by
+  // the re-check after the pid is published. The write is atomic (tmp +
+  // rename) so the watcher never reads a partial file and exits with
+  // flag:null, and there is just one write: later writes would fire the
+  // watch callback and mask a broken re-check.
+  const child=spawn(process.execPath,[resolve('muse/watcher.mjs'),'--flag',flag,'--pid-file',pidFile],{stdio:['ignore','pipe','pipe'],env:{...process.env,AGENTPEERCHAT_MUSE_HOOK_TEST_ARM_DELAY_MS:'1000'}});
   let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
-  // Write the flag repeatedly while the watcher starts, so a write lands
-  // in the gap between the snapshot and arming; the re-check must catch it.
-  const writer=(async()=>{
-    for(let i=0;i<200;i++){
-      try{await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),pending_message_ids:['msg_gap'],flagged_message_ids:['msg_gap']}));}catch{}
-      if(child.exitCode!==null)break;
-      await new Promise(r=>setTimeout(r,5));
-    }
-  })();
+  for(let i=0;i<100&&!(await access(flag).then(()=>true,()=>false));i++)await new Promise(r=>setTimeout(r,10));
+  assert.ok(await access(flag).then(()=>true,()=>false),'watcher did not create the flag file: '+err);
+  // The snapshot follows flag creation within microseconds; 50ms is ample
+  // for it to complete, and the 1000ms arming delay leaves the gap open.
+  await new Promise(r=>setTimeout(r,50));
+  const value=JSON.stringify({touched_at:new Date().toISOString(),pending_message_ids:['msg_gap'],flagged_message_ids:['msg_gap']});
+  const tmp=flag+'.'+process.pid+'.tmp';
+  await writeFile(tmp,value);
+  await rename(tmp,flag);
   const code=await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('watcher missed the flag change at startup: '+err));},10000);
     child.once('close',c=>{clearTimeout(timer);resolve(c);});
   });
-  await writer;
   assert.equal(code,0);
   assert.match(out,/msg_gap/);
 });
@@ -168,6 +186,15 @@ test('Muse flag action records pending ids and listen run credits later ACKs',as
     assert.equal(status['muse-hook'].flag_file,flagFile);
     assert.deepEqual(status['muse-hook'].flagged_message_ids,['msg_pending','msg_second']);
     assert.equal(status['muse-hook'].watcher.alive,false);
+    // listen status honors the watcher pid-file override: with a live pid
+    // at the custom path it reports the watcher alive there, not dead at
+    // the default path.
+    const customPid=join(state,'custom-watcher.pid');
+    await writeFile(customPid,JSON.stringify({pid:process.pid,flag_file:flagFile}));
+    const customStatus=await automation('listen',['status'],{cli,env:{...env,AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE:customPid}});
+    assert.equal(customStatus['muse-hook'].watcher.pid_file,customPid);
+    assert.equal(customStatus['muse-hook'].watcher.pid,process.pid);
+    assert.equal(customStatus['muse-hook'].watcher.alive,true);
   }finally{await new Promise(done=>server.close(done));await rm(root,{recursive:true,force:true});}
 });
 

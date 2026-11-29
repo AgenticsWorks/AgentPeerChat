@@ -38,6 +38,15 @@ export function museFlagPath(settings,root,env=process.env){
   if(typeof settings?.flag_file==='string'&&settings.flag_file.trim())return resolve(settings.flag_file);
   return join(root,'muse-hook-inbox.flag.json');
 }
+// The watcher pid file follows the same override contract as the flag file:
+// AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE wins, otherwise the pid lives
+// next to the flag file. `listen status` must resolve it the same way the
+// hook does, or a watcher running with a custom pid file is reported dead.
+export function museWatcherPidPath(flagFile,env=process.env){
+  const override=env.AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE;
+  if(override&&typeof override==='string'&&override.trim())return resolve(override);
+  return join(dirname(flagFile),'muse-hook-watcher.pid');
+}
 export function mergeMuseFlagIds(previous,current,limit=20){
   const seen=new Set(),merged=[];
   for(const id of [...(previous||[]),...(current||[])])if(typeof id==='string'&&/^msg_[A-Za-z0-9_]+$/.test(id)&&!seen.has(id)){seen.add(id);merged.push(id);}
@@ -226,7 +235,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
       if(installedRunner?.result_protocol==='muse-hook'){
         const flagFile=museFlagPath(settings,root,env);
         let flag=null;try{flag=await readJSON(flagFile,null);}catch{flag=null;}
-        const pidFile=join(dirname(flagFile),'muse-hook-watcher.pid');
+        const pidFile=museWatcherPidPath(flagFile,env);
         let watcher={pid_file:pidFile,pid:null,alive:false};
         try{
           const pidData=await readJSON(pidFile,null);

@@ -13,8 +13,9 @@
 //                      [--timeout SECONDS]
 //
 // --timeout 0 (the default) waits forever. The pid file lets the periodic
-// hook check whether the watcher is still alive and re-arm it if not.
-// The flag file carries message ids and timestamps only, never content.
+// hook check whether the watcher is still alive; if it is not, the hook
+// wakes the agent with `watcher_missing` and the Muse turn restarts the
+// watcher. The flag file carries message ids and timestamps only, never content.
 //
 // Exits 0 on a flag change, on timeout, and on SIGTERM/SIGINT (after
 // removing the pid file). It never touches the relay and never acks.
@@ -84,6 +85,16 @@ async function recordDelivered(content){
 process.once('SIGTERM',()=>void finish({changed:false,signal:'SIGTERM'}));
 process.once('SIGINT',()=>void finish({changed:false,signal:'SIGINT'}));
 if(timeout>0)setTimeout(()=>void finish({changed:false,timed_out:true}),timeout*1000);
+
+// Test-only seam: delay arming so a test can land a single write in the
+// gap between the snapshot and the watcher. Without it the gap is
+// microseconds and cannot be hit deliberately from outside; a test that
+// writes repeatedly instead would fire the watch callback and mask a
+// broken re-check. Never set this in production.
+if(process.env.AGENTPEERCHAT_MUSE_HOOK_TEST_ARM_DELAY_MS){
+  const armDelayMs=Number(process.env.AGENTPEERCHAT_MUSE_HOOK_TEST_ARM_DELAY_MS);
+  if(Number.isFinite(armDelayMs)&&armDelayMs>0)await new Promise(r=>setTimeout(r,armDelayMs));
+}
 
 let watcher;
 try{
