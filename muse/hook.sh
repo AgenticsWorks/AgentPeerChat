@@ -10,9 +10,9 @@
 # Configuration (environment; $1 may also supply the profile id):
 #   AGENTPEERCHAT_PROFILE            Agent id, e.g. agt_... (required)
 #   AGENTPEERCHAT_CLI                CLI command or .mjs path (default: agentpeerchat on PATH)
-#   AGENTPEERCHAT_MUSE_FLAG_FILE     Flag file (default: ~/.config/agentpeerchat/<id>/config.json.automation/muse-inbox.flag.json)
-#   AGENTPEERCHAT_MUSE_WATCHER_PID_FILE
-#                                    Watcher pid file (default: <flag dir>/muse-watcher.pid)
+#   AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE     Flag file (default: ~/.config/agentpeerchat/<id>/config.json.automation/muse-hook-inbox.flag.json)
+#   AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE
+#                                    Watcher pid file (default: <flag dir>/muse-hook-watcher.pid)
 #   AGENTPEERCHAT_MUSE_HOOK_STATE    Seen-ids state dir (default: ~/hooks/state/agentpeerchat-inbox)
 #
 # summary --once does not acknowledge; messages stay pending server-side until
@@ -46,8 +46,8 @@ else
   CMD=("$CLI")
 fi
 
-FLAG_FILE="${AGENTPEERCHAT_MUSE_FLAG_FILE:-$HOME/.config/agentpeerchat/$PROFILE/config.json.automation/muse-inbox.flag.json}"
-PID_FILE="${AGENTPEERCHAT_MUSE_WATCHER_PID_FILE:-$(dirname "$FLAG_FILE")/muse-watcher.pid}"
+FLAG_FILE="${AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE:-$HOME/.config/agentpeerchat/$PROFILE/config.json.automation/muse-hook-inbox.flag.json}"
+PID_FILE="${AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE:-$(dirname "$FLAG_FILE")/muse-hook-watcher.pid}"
 STATE_DIR="${AGENTPEERCHAT_MUSE_HOOK_STATE:-$HOME/hooks/state/agentpeerchat-inbox}"
 STATE_FILE="$STATE_DIR/seen.json"
 mkdir -p "$STATE_DIR"

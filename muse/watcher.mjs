@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Muse flag-file watcher.
 //
-// The AgentPeerChat listener (installed with `listen install --runtime muse`)
+// The AgentPeerChat listener (installed with `listen install --runtime muse-hook`)
 // writes a flag file the moment a message arrives for this Muse identity.
 // This script blocks on that file and exits as soon as it changes, which is
 // what wakes a Muse turn: the Muse runtime delivers a finished background
 // process as a wake. After handling the message, start the watcher again.
 //
 // Usage:
-//   node watcher.mjs --flag /path/to/muse-inbox.flag.json
-//                      [--pid-file /path/to/muse-watcher.pid]
+//   node watcher.mjs --flag /path/to/muse-hook-inbox.flag.json
+//                      [--pid-file /path/to/muse-hook-watcher.pid]
 //                      [--timeout SECONDS]
 //
 // --timeout 0 (the default) waits forever. The pid file lets the periodic
@@ -23,7 +23,7 @@ import {readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {dirname,resolve,join} from 'node:path';
 
 function usage(message){
-  console.error(message+'\nUsage: node watcher.mjs --flag /path/to/muse-inbox.flag.json [--pid-file PATH] [--timeout SECONDS]');
+  console.error(message+'\nUsage: node watcher.mjs --flag /path/to/muse-hook-inbox.flag.json [--pid-file PATH] [--timeout SECONDS]');
   process.exit(2);
 }
 const args=process.argv.slice(2);
@@ -35,14 +35,14 @@ for(let i=0;i<args.length;i++){
   else usage('Unknown argument: '+args[i]);
 }
 if(!flag)usage('Missing --flag.');
-pidFile=pidFile||join(dirname(flag),'muse-watcher.pid');
+pidFile=pidFile||join(dirname(flag),'muse-hook-watcher.pid');
 
 await mkdir(dirname(flag),{recursive:true,mode:0o700});
 // Create the flag file if it is missing so there is always something to
 // watch. A pre-existing flag is left untouched; only changes after the
 // watcher starts will fire it.
 try{
-  await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),agent_id:null,pending_message_ids:[],flagged_message_ids:[],note:'created by muse watcher'})+'\n',{flag:'wx',mode:0o600});
+  await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),agent_id:null,pending_message_ids:[],flagged_message_ids:[],note:'created by muse-hook watcher'})+'\n',{flag:'wx',mode:0o600});
 }catch(error){if(error.code!=='EEXIST')throw error;}
 
 await writeFile(pidFile,JSON.stringify({pid:process.pid,flag_file:flag,started_at:new Date().toISOString()})+'\n',{mode:0o600});

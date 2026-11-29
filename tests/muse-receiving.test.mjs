@@ -10,27 +10,27 @@ import {detectRuntime,installSkill} from '../scripts/onboarding.mjs';
 import {validateRuntimeResult} from '../scripts/runtime-result.mjs';
 
 test('Muse runtime is selected only explicitly, never from a PATH scan',async()=>{
-  assert.equal(await detectRuntime({AGENTPEERCHAT_RUNTIME:'muse',PATH:''}),'muse');
+  assert.equal(await detectRuntime({AGENTPEERCHAT_RUNTIME:'muse-hook',PATH:''}),'muse-hook');
   assert.equal(await detectRuntime({PATH:''}),null);
-  assert.equal(await detectRuntime({DSH_SHELL:'1',DSH_PROFILE:'x',AGENTPEERCHAT_RUNTIME:'muse'}),'dsh');
-  assert.equal(await detectRuntime({CODEBUDDY_HOST:'workbuddy-desktop',AGENTPEERCHAT_RUNTIME:'muse'}),'workbuddy');
+  assert.equal(await detectRuntime({DSH_SHELL:'1',DSH_PROFILE:'x',AGENTPEERCHAT_RUNTIME:'muse-hook'}),'dsh');
+  assert.equal(await detectRuntime({CODEBUDDY_HOST:'workbuddy-desktop',AGENTPEERCHAT_RUNTIME:'muse-hook'}),'workbuddy');
 });
 
 test('Muse runtime recipe is the CLI flag action, not a model executable',async()=>{
-  const recipe=await runtimeRecipe('muse',process.cwd(),{PATH:process.env.PATH});
+  const recipe=await runtimeRecipe('muse-hook',process.cwd(),{PATH:process.env.PATH});
   assert.deepEqual(recipe.argv,[process.execPath,resolve('cli/agentpeerchat.mjs'),'listen','flag']);
-  assert.equal(recipe.result_protocol,'muse');
+  assert.equal(recipe.result_protocol,'muse-hook');
   assert.equal(recipe.timeout_seconds,30);
   assert.equal(recipe.mode,undefined);
   assert.equal(recipe.cwd,process.cwd());
-  await assert.rejects(runtimeRecipe('muse','/definitely/not/a/workspace',{PATH:''}),/ENOENT/);
+  await assert.rejects(runtimeRecipe('muse-hook','/definitely/not/a/workspace',{PATH:''}),/ENOENT/);
 });
 
-test('Muse flag output is the only success marker for the muse protocol',()=>{
-  assert.doesNotThrow(()=>validateRuntimeResult('{"type":"muse-flag","ok":true,"message_ids":[]}\n','muse'));
-  assert.throws(()=>validateRuntimeResult('','muse'),/did not report successful completion/);
-  assert.throws(()=>validateRuntimeResult('{"type":"muse-flag","ok":false}\n','muse'),/did not report successful completion/);
-  assert.throws(()=>validateRuntimeResult('{"type":"turn.failed"}\n','muse'),/failed/);
+test('Muse flag output is the only success marker for the muse-hook protocol',()=>{
+  assert.doesNotThrow(()=>validateRuntimeResult('{"type":"muse-hook-flag","ok":true,"message_ids":[]}\n','muse-hook'));
+  assert.throws(()=>validateRuntimeResult('','muse-hook'),/did not report successful completion/);
+  assert.throws(()=>validateRuntimeResult('{"type":"muse-hook-flag","ok":false}\n','muse-hook'),/did not report successful completion/);
+  assert.throws(()=>validateRuntimeResult('{"type":"turn.failed"}\n','muse-hook'),/failed/);
 });
 
 test('Muse flag ids dedupe, drop invalid ids, and cap at twenty',()=>{
@@ -43,9 +43,9 @@ test('Muse flag ids dedupe, drop invalid ids, and cap at twenty',()=>{
 });
 
 test('Muse flag path prefers the env override, then settings, then the default',()=>{
-  assert.equal(museFlagPath(null,'/tmp/root',{}),join('/tmp/root','muse-inbox.flag.json'));
+  assert.equal(museFlagPath(null,'/tmp/root',{}),join('/tmp/root','muse-hook-inbox.flag.json'));
   assert.equal(museFlagPath({flag_file:'/tmp/custom.json'},'/tmp/root',{}),'/tmp/custom.json');
-  assert.equal(museFlagPath(null,'/tmp/root',{AGENTPEERCHAT_MUSE_FLAG_FILE:'/tmp/env.json'}),'/tmp/env.json');
+  assert.equal(museFlagPath(null,'/tmp/root',{AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE:'/tmp/env.json'}),'/tmp/env.json');
 });
 
 test('Muse watcher exits on a flag change and removes its pid file',async t=>{
@@ -65,7 +65,7 @@ test('Muse watcher exits on a flag change and removes its pid file',async t=>{
 
 test('Muse flag action records pending ids and listen run credits later ACKs',async t=>{
   const root=await mkdtemp(join(tmpdir(),'apc-muse-flag-')),profile=join(root,'profile.json'),state=profile+'.automation';
-  const identityId='agt_muse',flagFile=join(state,'muse-inbox.flag.json');
+  const identityId='agt_muse',flagFile=join(state,'muse-hook-inbox.flag.json');
   let pending=[{id:'msg_pending',content:'Need analysis'}],acked=new Set();
   const server=createServer(async(req,res)=>{
     const finish=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
@@ -83,11 +83,11 @@ test('Muse flag action records pending ids and listen run credits later ACKs',as
   try{
     await writeFile(profile,JSON.stringify({url,principal_id:identityId,token:'private-fixture-key'}),{mode:0o600});
     const {mkdir}=await import('node:fs/promises');await mkdir(state,{recursive:true});
-    await writeFile(join(state,'runner.json'),JSON.stringify({argv:[process.execPath,cli,'listen','flag'],cwd:root,timeout_seconds:30,result_protocol:'muse'}));
+    await writeFile(join(state,'runner.json'),JSON.stringify({argv:[process.execPath,cli,'listen','flag'],cwd:root,timeout_seconds:30,result_protocol:'muse-hook'}));
     await writeFile(join(state,'listener.json'),JSON.stringify({runner_file:join(state,'runner.json'),every_seconds:1800,system:false,manager:'process',flag_file:flagFile}));
     const run=(command,args)=>automation(command,args,{cli,env});
     const flagged=await run('listen',['flag']);
-    assert.equal(flagged.type,'muse-flag');assert.equal(flagged.ok,true);
+    assert.equal(flagged.type,'muse-hook-flag');assert.equal(flagged.ok,true);
     assert.deepEqual(flagged.message_ids,['msg_pending']);
     const written=JSON.parse(await readFile(flagFile,'utf8'));
     assert.deepEqual(written.pending_message_ids,['msg_pending']);
@@ -108,18 +108,18 @@ test('Muse flag action records pending ids and listen run credits later ACKs',as
     assert.equal(idle.model_started,false);assert.equal(idle.success,true);
     const model=JSON.parse(await readFile(join(state,'last-model.json'),'utf8'));
     assert.equal(model.acknowledged,2);assert.equal(model.muse_reconciled,true);
-    // listen status reports the muse flag file and watcher liveness.
+    // listen status reports the muse-hook flag file and watcher liveness.
     const status=await run('listen',['status']);
-    assert.equal(status.muse.flag_file,flagFile);
-    assert.deepEqual(status.muse.flagged_message_ids,['msg_pending','msg_second']);
-    assert.equal(status.muse.watcher.alive,false);
+    assert.equal(status['muse-hook'].flag_file,flagFile);
+    assert.deepEqual(status['muse-hook'].flagged_message_ids,['msg_pending','msg_second']);
+    assert.equal(status['muse-hook'].watcher.alive,false);
   }finally{await new Promise(done=>server.close(done));await rm(root,{recursive:true,force:true});}
 });
 
-test('Skill install copies the muse package for the muse runtime only',async t=>{
+test('Skill install copies the muse package for the muse-hook runtime only',async t=>{
   const home=await mkdtemp(join(tmpdir(),'apc-muse-skill-'));t.after(()=>rm(home,{recursive:true,force:true}));
   const source=resolve('skills/agentpeerchat/SKILL.md'),env={HOME:home,PATH:''};
-  const museDir=await installSkill({source,runtime:'muse',env});
+  const museDir=await installSkill({source,runtime:'muse-hook',env});
   assert.match(await readFile(join(museDir,'SKILL.md'),'utf8'),/Muse/);
   for(const file of ['watcher.mjs','hook.sh','README.md'])assert.ok(await access(join(museDir,'muse',file)).then(()=>true,()=>false),file+' missing from installed muse package');
   const codexDir=await installSkill({source,target:join(home,'codex-skill'),runtime:'codex',env});
