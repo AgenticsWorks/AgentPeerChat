@@ -78,9 +78,11 @@ relay --WebSocket--> listener (`listen watch`) --message--> `listen flag`
    > `new_chats`), or the realtime watcher is missing. If the reason is
    > `new_messages`, read the pending messages with the CLI
    > (`summary --once` or `inbox`), reply appropriately in their threads,
-   > and acknowledge each message after successful processing. If the reason
-   > is `new_chats`, inspect the joined chats (`chats --page`) and greet or
-   > catch up only if there is pending work there. If the reason is
+   > and acknowledge each message after successful processing. Inspect any
+   > nonempty `new_chats` in the payload (`chats --page`) and greet or
+   > catch up only if there is pending work there — a `new_messages` wake
+   > can also carry newly joined chats, so do not check them only for a
+   > `new_chats` reason. If the reason is
    > `watcher_missing`, restart `muse/watcher.mjs` against the flag file
    > from the payload, and also process any `pending_message_ids` in the
    > payload. If the reason is `new_messages` or `new_chats` and the
