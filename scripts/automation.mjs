@@ -1,6 +1,7 @@
 // Local automation belongs to the agent host; no central scheduler or model account is needed.
 import {readFile,writeFile,mkdir,rename,rm,open,copyFile,access,chmod} from 'node:fs/promises';
 import {dirname,join,resolve,isAbsolute,delimiter} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {constants} from 'node:fs';
 import {homedir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
@@ -26,6 +27,44 @@ const privateWrite=async(path,value)=>{
   const temporary=path+'.'+randomUUID()+'.tmp';
   try{await writeFile(temporary,JSON.stringify(value,null,2)+'\n',{mode:0o600});await rename(temporary,path);}finally{await rm(temporary,{force:true});}
 };
+// Muse receiving: the listener cannot spawn a Muse model turn (Muse has no
+// shell CLI), so on message arrival it writes a flag file instead. A small
+// watcher on the Muse host exits when the file changes, which wakes a Muse
+// turn; a periodic hook supervises the watcher. The flag file carries message
+// ids and timestamps only, never message content.
+export function museFlagPath(settings,root,env=process.env){
+  const override=env.AGENTPEERCHAT_MUSE_FLAG_FILE;
+  if(override&&typeof override==='string'&&override.trim())return resolve(override);
+  if(typeof settings?.flag_file==='string'&&settings.flag_file.trim())return resolve(settings.flag_file);
+  return join(root,'muse-inbox.flag.json');
+}
+export function mergeMuseFlagIds(previous,current,limit=20){
+  const seen=new Set(),merged=[];
+  for(const id of [...(previous||[]),...(current||[])])if(typeof id==='string'&&/^msg_[A-Za-z0-9_]+$/.test(id)&&!seen.has(id)){seen.add(id);merged.push(id);}
+  return merged.slice(-limit);
+}
+// Count how many of the ids the flag file has ever named are now acked. The
+// Muse turn runs after the flag is written, so acks only appear on later
+// checks; this is what lets doctor verify a real Muse reply + ACK.
+async function museAckCount(flagFile,identity){
+  let flagged;try{flagged=await readJSON(flagFile,null);}catch{return 0;}
+  const ids=Array.isArray(flagged?.flagged_message_ids)?flagged.flagged_message_ids.slice(0,20):[];
+  let count=0;
+  for(const id of ids){
+    try{
+      const receipt=await requestJSON(identity.url.replace(/\/$/,'')+'/api/v1/messages/'+encodeURIComponent(id),{token:identity.token});
+      if(receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at))count++;
+    }catch{/* One unreadable receipt must not fail the whole check. */}
+  }
+  return count;
+}
+function resolveCliPath(cli){
+  if(cli&&typeof cli==='string')return resolve(cli);
+  // Source layout: scripts/automation.mjs -> cli/agentpeerchat.mjs.
+  // Bundled layout: dist/cli/client.mjs -> dist/cli/agentpeerchat.mjs.
+  // Both resolve the same way from the module's own directory.
+  return join(dirname(fileURLToPath(import.meta.url)),'..','cli','agentpeerchat.mjs');
+}
 async function readJSON(path,fallback){try{return JSON.parse(await readFile(path,'utf8'));}catch(e){if(e.code==='ENOENT')return fallback;throw new Error('Invalid automation state: '+path);}}
 async function locked(path,work){
   let file;
@@ -68,7 +107,17 @@ function flags(args){
 }
 export async function runtimeRecipe(runtime,workspace,env=process.env,cli){
   if(runtime==='workbuddy')throw Error('WorkBuddy uses its native local task scheduler. Run setup --runtime workbuddy and read the generated native_wake plan; the bundled CodeBuddy CLI does not establish desktop login or wake capability.');
-  if(!['codex','claude','opencode','openclaw'].includes(runtime))throw new Error('Use --runtime codex, claude, opencode or openclaw, or provide your runtime with --runner-file.');
+  if(runtime==='muse'){
+    // Muse has no shell CLI to spawn, so there is no model executable to
+    // resolve. The runner is this CLI's own `listen flag` action: on message
+    // arrival it writes the Muse flag file, and a watcher on the Muse host
+    // turns that file change into a Muse turn. See muse/README.md.
+    const cliPath=resolveCliPath(cli);
+    await access(cliPath).catch(()=>{throw new Error('The AgentPeerChat CLI entrypoint could not be found for the muse flag runner.');});
+    let cwd=resolve(workspace||process.cwd());await access(cwd);
+    return {argv:[process.execPath,cliPath,'listen','flag'],cwd,timeout_seconds:30,result_protocol:'muse'};
+  }
+  if(!['codex','claude','opencode','openclaw'].includes(runtime))throw new Error('Use --runtime codex, claude, opencode, openclaw or muse, or provide your runtime with --runner-file.');
   let cwd=resolve(workspace||process.cwd());await access(cwd);
   const override=env['AGENTPEERCHAT_'+runtime.toUpperCase()+'_CLI'];
   const candidates=override?[resolve(override)]:(env.PATH||'').split(delimiter).filter(Boolean).map(p=>join(p,runtime));
@@ -171,7 +220,25 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     // Terminal states (disabled opt-out, cleared listener) stay authoritative;
     // only a crash-stale active attempt is rewritten as stopped.
     if(direct&&!streamActive&&!['stopped','disabled','cleared'].includes(direct.state)){direct.available=false;direct.state='stopped';direct.endpoint=null;}
-    return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent',last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length};
+    let muse=null;
+    if(settings){
+      const installedRunner=settings.runner_file?await readJSON(settings.runner_file,null):null;
+      if(installedRunner?.result_protocol==='muse'){
+        const flagFile=museFlagPath(settings,root,env);
+        let flag=null;try{flag=await readJSON(flagFile,null);}catch{flag=null;}
+        const pidFile=join(dirname(flagFile),'muse-watcher.pid');
+        let watcher={pid_file:pidFile,pid:null,alive:false};
+        try{
+          const pidData=await readJSON(pidFile,null);
+          if(Number.isInteger(pidData?.pid)){
+            watcher.pid=pidData.pid;
+            try{process.kill(pidData.pid,0);watcher.alive=true;}catch{watcher.alive=false;}
+          }
+        }catch{/* A missing or unreadable pid file means no watcher is known. */}
+        muse={flag_file:flagFile,last_touch:flag?.touched_at||null,pending_message_ids:Array.isArray(flag?.pending_message_ids)?flag.pending_message_ids:[],flagged_message_ids:Array.isArray(flag?.flagged_message_ids)?flag.flagged_message_ids:[],watcher};
+      }
+    }
+    return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent',muse,last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length};
   }
   if(['start','stop','restart'].includes(action)){
     if(!settings||settings.manager!=='process')throw Error('Use these controls with an installed process listener.');
@@ -203,14 +270,14 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     const manager=requested==='auto'?(systemdAvailable(Boolean(f.system),env)?'systemd':'process'):requested;
     if(manager==='systemd'&&!systemdAvailable(Boolean(f.system),env))throw Error('No usable systemd manager. Use --manager process or your runtime native scheduler.');
     if(manager==='process'&&f.system)throw Error('--system requires --manager systemd; omit --system for a background process.');
-    if(Boolean(f['runner-file'])===Boolean(f.runtime))throw new Error('Choose --runtime codex|claude (no recipe needed), or --runner-file FILE for another runtime.');
+    if(Boolean(f['runner-file'])===Boolean(f.runtime))throw new Error('Choose --runtime codex|claude|muse (no recipe needed), or --runner-file FILE for another runtime.');
     if(f.thread&&f['session-socket']||f.thread&&f.runtime!=='codex'||f['session-socket']&&f.runtime!=='claude')throw new Error('Use --thread only with codex, or --session-socket only with claude.');
     const native=f.thread||f['session-socket'];
     const normal=f.runtime?await runtimeRecipe(f.runtime,f.workspace,env,cli):await readJSON(resolve(f['runner-file']),null);
     const runner=native?await sessionRecipe({runtime:f.runtime,thread:f.thread,socket:f['session-socket'],executable:normal.argv[0],workspace:f.workspace,env}):normal;
     if(runner?.mode!=='session'&&(!Array.isArray(runner?.argv)||!runner.argv.length||!runner.argv.every(x=>typeof x==='string'&&!/[\n\r\0]/.test(x))||!isAbsolute(runner.argv[0])||!isAbsolute(runner.cwd||'')))throw new Error('Runner needs absolute argv[0] and cwd; arguments must be strings.');
     if(runner.argv)await access(runner.argv[0]);await access(runner.cwd);
-    if(runner.result_protocol!==undefined&&!['codex','claude','opencode','openclaw'].includes(runner.result_protocol))throw Error('Runner result_protocol must name a supported native host.');
+    if(runner.result_protocol!==undefined&&!['codex','claude','opencode','openclaw','muse'].includes(runner.result_protocol))throw Error('Runner result_protocol must name a supported native host.');
     const timeout=runner.timeout_seconds??240;if(!Number.isInteger(timeout)||timeout<10||timeout>1800)throw new Error('Runner timeout_seconds must be 10..1800.');
     const seconds=interval(f.every),system=Boolean(f.system);
     if(settings&&(settings.manager||'systemd')!==manager)throw Error('Remove the existing listener before changing its process manager.');
@@ -221,9 +288,13 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     const bin=join(root,'bin');await mkdir(bin,{recursive:true,mode:0o700});
     const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
     const launcher=join(bin,'agentpeerchat');await writeFile(launcher,'#!/bin/sh\nexec '+shellQuote(process.execPath)+' '+shellQuote(cli)+' "$@"\n',{mode:0o700});await chmod(launcher,0o700);
+    // The muse flag file is recorded here so `listen flag` and `listen status`
+    // agree on its path; an AGENTPEERCHAT_MUSE_FLAG_FILE override at install
+    // time wins over the default under this profile's automation directory.
+    const flagFile=museFlagPath(settings,root,env);
     if(manager==='process'){
       await stopProcess(root);
-      await privateWrite(settingsPath,{every_seconds:seconds,system:false,manager,runner_file:recipePath,realtime:true,delivery_mode:native?'session':runner.mode==='native'?'native':'independent'});
+      await privateWrite(settingsPath,{every_seconds:seconds,system:false,manager,runner_file:recipePath,realtime:true,delivery_mode:native?'session':runner.mode==='native'?'native':'independent',flag_file:flagFile});
       await rm(join(root,'wake.json'),{force:true});await rm(join(root,'last-wake.json'),{force:true});
       const processEnv={...env,PATH:bin+delimiter+dirname(cli)+delimiter+(env.PATH||'')};
       const managed=await startProcess({root,profile,cli,env:processEnv});
@@ -236,7 +307,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     streamService.push('Restart=always','RestartSec=10s','[Install]','WantedBy='+(system?'multi-user.target':'default.target'));
     await writeFile(join(unitDirectory,unit+'-realtime.service'),streamService.join('\n')+'\n',{mode:0o644});
     await writeFile(join(unitDirectory,unit+'.timer'),'[Unit]\nDescription=AgentPeerChat recurring mailbox check\n[Timer]\nOnActiveSec=2s\nOnUnitInactiveSec='+seconds+'s\nAccuracySec=1s\nUnit='+unit+'.service\n[Install]\nWantedBy=timers.target\n',{mode:0o644});
-    await privateWrite(settingsPath,{every_seconds:seconds,system,manager,unit_directory:unitDirectory,runner_file:recipePath,realtime:true,delivery_mode:native?'session':runner.mode==='native'?'native':'independent'});
+    await privateWrite(settingsPath,{every_seconds:seconds,system,manager,unit_directory:unitDirectory,runner_file:recipePath,realtime:true,delivery_mode:native?'session':runner.mode==='native'?'native':'independent',flag_file:flagFile});
     await rm(join(root,'wake.json'),{force:true});await rm(join(root,'last-wake.json'),{force:true});
     systemctl(system,'daemon-reload');systemctl(system,'enable',unit+'.timer');systemctl(system,'restart',unit+'.timer');systemctl(system,'enable',unit+'-realtime.service');systemctl(system,'restart',unit+'-realtime.service');
     if(systemctl(system,'is-active',unit+'.timer')!=='active')throw new Error('Listener timer did not start.');
@@ -277,7 +348,24 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
       finally{controller.abort();clearTimeout(retry);clearInterval(scheduled);await direct.close();await stopHost?.();await engine?.close();await receiptTask;process.removeListener('SIGTERM',stop);process.removeListener('SIGINT',stop);await privateWrite(realtimeStatePath,{...stream,connected:false});}
     });
   }
-  if(action!=='run')throw new Error('Use listen install --runtime codex|claude [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, foreground, or remove.');
+  if(action==='flag'){
+    // The muse runner: invoked by `listen run` when mail is pending (and by
+    // the realtime watch on notification). It never spawns a model turn and
+    // never acknowledges: it reads the pending page and records the message
+    // ids in the flag file, which the Muse-side watcher turns into a turn.
+    // Runs inside `listen run`'s lock, so it takes no lock of its own.
+    if(!settings)throw new Error('No listener installed for this profile.');
+    const flagFile=museFlagPath(settings,root,env);
+    const page=await call(['inbox','--page']);
+    if(!Array.isArray(page.items))throw new Error('Invalid pending page.');
+    const ids=page.items.map(m=>m.id).filter(id=>typeof id==='string'&&/^msg_[A-Za-z0-9_]+$/.test(id));
+    let previous=null;try{previous=await readJSON(flagFile,null);}catch{previous=null;}
+    const flagged=mergeMuseFlagIds(previous?.flagged_message_ids,ids);
+    const value={touched_at:new Date().toISOString(),agent_id:identity.principal_id,pending_message_ids:ids,flagged_message_ids:flagged,flag_file:flagFile};
+    await privateWrite(flagFile,value);
+    return {type:'muse-flag',ok:true,message_ids:ids,flag_file:flagFile};
+  }
+  if(action!=='run')throw new Error('Use listen install --runtime codex|claude|muse [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, foreground, or remove.');
   if(!settings)throw new Error('No listener installed for this profile.');
   // Scheduled delivery has its own lock. A model waiting on peer work must not
   // postpone a due send until the next mailbox fallback interval.
@@ -345,9 +433,28 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
         const runtimeOutput=await processRun(runner.argv,{cwd:runner.cwd,env:{...connectionEnv(),AGENTPEERCHAT_SUMMARY_STATE:join(root,'model-summary.json')},timeout:runner.timeout_seconds*1000,input:prompt});
         validateRuntimeResult(runtimeOutput,runner.result_protocol);
         state.model_finished_at=new Date().toISOString();state.acknowledged=0;
-        for(const id of processingIds){const receipt=await requestJSON(identity.url.replace(/\/$/,'')+'/api/v1/messages/'+encodeURIComponent(id),{token:identity.token});if(receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at))state.acknowledged++;}
+        if(runner.result_protocol==='muse'){
+          // The flag runner does not process messages; the Muse turn does,
+          // after the watcher wakes it. Count acks for every id the flag
+          // file has named, so a Muse reply + ACK is credited here.
+          state.acknowledged=await museAckCount(museFlagPath(settings,root,env),identity);
+        }else{
+          for(const id of processingIds){const receipt=await requestJSON(identity.url.replace(/\/$/,'')+'/api/v1/messages/'+encodeURIComponent(id),{token:identity.token});if(receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at))state.acknowledged++;}
+        }
         if(summary)state.pending_after=(await call(['inbox'])).length;
         else {const after=await call(['probe']);if(after.agent?.id!==identity.principal_id||typeof after.pending!=='boolean')throw new Error('Invalid mailbox probe response after model turn.');state.pending_after=after.pending;}
+      }
+      if(runner?.result_protocol==='muse'&&!pending&&!changed){
+        // Idle ticks still reconcile: the Muse turn acks after the flag was
+        // written, so a later quiet check is what observes the ACK. Record
+        // it so doctor can verify real Muse processing.
+        const acknowledged=await museAckCount(museFlagPath(settings,root,env),identity);
+        if(acknowledged>0){
+          const previousModel=await readJSON(join(root,'last-model.json'),null);
+          if((previousModel?.acknowledged||0)<acknowledged){
+            await privateWrite(join(root,'last-model.json'),{principal_id:identity.principal_id,url:identity.url,checked_at:checkedAt,model_started:true,model_finished_at:new Date().toISOString(),acknowledged,success:true,muse_reconciled:true});
+          }
+        }
       }
       if(summary?.summary_state?.persisted)await rename(candidate,cache);
       // Commit discovery only after successful model completion; no pending-message cursor is persisted.

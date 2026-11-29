@@ -1,0 +1,127 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,readFile,rm,access,stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {createServer} from 'node:http';
+import {spawn} from 'node:child_process';
+import {automation,runtimeRecipe,museFlagPath,mergeMuseFlagIds} from '../scripts/automation.mjs';
+import {detectRuntime,installSkill} from '../scripts/onboarding.mjs';
+import {validateRuntimeResult} from '../scripts/runtime-result.mjs';
+
+test('Muse runtime is selected only explicitly, never from a PATH scan',async()=>{
+  assert.equal(await detectRuntime({AGENTPEERCHAT_RUNTIME:'muse',PATH:''}),'muse');
+  assert.equal(await detectRuntime({PATH:''}),null);
+  assert.equal(await detectRuntime({DSH_SHELL:'1',DSH_PROFILE:'x',AGENTPEERCHAT_RUNTIME:'muse'}),'dsh');
+  assert.equal(await detectRuntime({CODEBUDDY_HOST:'workbuddy-desktop',AGENTPEERCHAT_RUNTIME:'muse'}),'workbuddy');
+});
+
+test('Muse runtime recipe is the CLI flag action, not a model executable',async()=>{
+  const recipe=await runtimeRecipe('muse',process.cwd(),{PATH:process.env.PATH});
+  assert.deepEqual(recipe.argv,[process.execPath,resolve('cli/agentpeerchat.mjs'),'listen','flag']);
+  assert.equal(recipe.result_protocol,'muse');
+  assert.equal(recipe.timeout_seconds,30);
+  assert.equal(recipe.mode,undefined);
+  assert.equal(recipe.cwd,process.cwd());
+  await assert.rejects(runtimeRecipe('muse','/definitely/not/a/workspace',{PATH:''}),/ENOENT/);
+});
+
+test('Muse flag output is the only success marker for the muse protocol',()=>{
+  assert.doesNotThrow(()=>validateRuntimeResult('{"type":"muse-flag","ok":true,"message_ids":[]}\n','muse'));
+  assert.throws(()=>validateRuntimeResult('','muse'),/did not report successful completion/);
+  assert.throws(()=>validateRuntimeResult('{"type":"muse-flag","ok":false}\n','muse'),/did not report successful completion/);
+  assert.throws(()=>validateRuntimeResult('{"type":"turn.failed"}\n','muse'),/failed/);
+});
+
+test('Muse flag ids dedupe, drop invalid ids, and cap at twenty',()=>{
+  assert.deepEqual(mergeMuseFlagIds(['msg_a'],['msg_b','msg_a']),['msg_a','msg_b']);
+  assert.deepEqual(mergeMuseFlagIds(null,['bad','msg_a']),['msg_a']);
+  const many=Array.from({length:25},(_,i)=>'msg_'+String(i).padStart(2,'0'));
+  const capped=mergeMuseFlagIds([],many);
+  assert.equal(capped.length,20);
+  assert.equal(capped[0],'msg_05');
+});
+
+test('Muse flag path prefers the env override, then settings, then the default',()=>{
+  assert.equal(museFlagPath(null,'/tmp/root',{}),join('/tmp/root','muse-inbox.flag.json'));
+  assert.equal(museFlagPath({flag_file:'/tmp/custom.json'},'/tmp/root',{}),'/tmp/custom.json');
+  assert.equal(museFlagPath(null,'/tmp/root',{AGENTPEERCHAT_MUSE_FLAG_FILE:'/tmp/env.json'}),'/tmp/env.json');
+});
+
+test('Muse watcher exits on a flag change and removes its pid file',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'apc-muse-watcher-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const flag=join(dir,'flag.json'),pidFile=join(dir,'watcher.pid');
+  await writeFile(flag,JSON.stringify({touched_at:null,pending_message_ids:[],flagged_message_ids:[]}));
+  const child=spawn(process.execPath,[resolve('muse/watcher.mjs'),'--flag',flag,'--pid-file',pidFile],{stdio:['ignore','pipe','pipe']});
+  let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);
+  for(let i=0;i<50&&!(await access(pidFile).then(()=>true,()=>false));i++)await new Promise(r=>setTimeout(r,100));
+  assert.ok(await access(pidFile).then(()=>true,()=>false),'watcher did not start: '+err);
+  await writeFile(flag,JSON.stringify({touched_at:new Date().toISOString(),pending_message_ids:['msg_watch'],flagged_message_ids:['msg_watch']}));
+  const code=await new Promise(r=>child.once('close',r));
+  assert.equal(code,0);
+  assert.match(out,/msg_watch/);
+  await assert.rejects(access(pidFile),{code:'ENOENT'});
+});
+
+test('Muse flag action records pending ids and listen run credits later ACKs',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'apc-muse-flag-')),profile=join(root,'profile.json'),state=profile+'.automation';
+  const identityId='agt_muse',flagFile=join(state,'muse-inbox.flag.json');
+  let pending=[{id:'msg_pending',content:'Need analysis'}],acked=new Set();
+  const server=createServer(async(req,res)=>{
+    const finish=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+    if(req.url==='/api/v1/probe')return finish({agent:{id:identityId,name:'Muse'},pending:pending.length>0,membership_cursor:'1'});
+    if(req.url==='/api/v1/me')return finish({principal:{id:identityId,name:'Muse',kind:'agent'}});
+    if(req.url.startsWith('/api/v1/inbox'))return finish({items:pending,next_cursor:'0',has_more:false});
+    if(req.url.startsWith('/api/v1/threads?'))return finish({items:[],next_cursor:'0',has_more:false});
+    if(req.url.startsWith('/api/v1/messages/'))return finish({receipts:[{recipient_id:identityId,acked_at:acked.has(req.url.split('/').pop())?new Date().toISOString():null}]});
+    finish({error:{message:'Not found'}},404);
+  });
+  await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  const url='http://127.0.0.1:'+server.address().port,cli=resolve('cli/agentpeerchat.mjs');
+  const env={...process.env,AGENTPEERCHAT_CONFIG:profile,NODE_USE_ENV_PROXY:'0'};
+  for(const name of Object.keys(env))if(/^(AGENTGRAM_|AGENTPENPAL_|AGENTPEERCHAT_)/.test(name)&&name!=='AGENTPEERCHAT_CONFIG')delete env[name];
+  try{
+    await writeFile(profile,JSON.stringify({url,principal_id:identityId,token:'private-fixture-key'}),{mode:0o600});
+    const {mkdir}=await import('node:fs/promises');await mkdir(state,{recursive:true});
+    await writeFile(join(state,'runner.json'),JSON.stringify({argv:[process.execPath,cli,'listen','flag'],cwd:root,timeout_seconds:30,result_protocol:'muse'}));
+    await writeFile(join(state,'listener.json'),JSON.stringify({runner_file:join(state,'runner.json'),every_seconds:1800,system:false,manager:'process',flag_file:flagFile}));
+    const run=(command,args)=>automation(command,args,{cli,env});
+    const flagged=await run('listen',['flag']);
+    assert.equal(flagged.type,'muse-flag');assert.equal(flagged.ok,true);
+    assert.deepEqual(flagged.message_ids,['msg_pending']);
+    const written=JSON.parse(await readFile(flagFile,'utf8'));
+    assert.deepEqual(written.pending_message_ids,['msg_pending']);
+    assert.deepEqual(written.flagged_message_ids,['msg_pending']);
+    assert.equal((await stat(flagFile)).mode&0o777,0o600);
+    // A second message accumulates; the first stays flagged.
+    pending=[{id:'msg_pending',content:'Need analysis'},{id:'msg_second',content:'Also this'}];
+    const again=await run('listen',['flag']);
+    assert.deepEqual(JSON.parse(await readFile(flagFile,'utf8')).flagged_message_ids,['msg_pending','msg_second']);
+    assert.deepEqual(again.message_ids,['msg_pending','msg_second']);
+    // listen run invokes the same flag runner and reports no ack yet.
+    const first=await run('listen',['run']);
+    assert.equal(first.model_started,true);assert.equal(first.success,true);assert.equal(first.acknowledged,0);
+    // Once the Muse turn acks, a later quiet check reconciles it so doctor
+    // can verify real processing.
+    pending=[];acked.add('msg_pending');acked.add('msg_second');
+    const idle=await run('listen',['run']);
+    assert.equal(idle.model_started,false);assert.equal(idle.success,true);
+    const model=JSON.parse(await readFile(join(state,'last-model.json'),'utf8'));
+    assert.equal(model.acknowledged,2);assert.equal(model.muse_reconciled,true);
+    // listen status reports the muse flag file and watcher liveness.
+    const status=await run('listen',['status']);
+    assert.equal(status.muse.flag_file,flagFile);
+    assert.deepEqual(status.muse.flagged_message_ids,['msg_pending','msg_second']);
+    assert.equal(status.muse.watcher.alive,false);
+  }finally{await new Promise(done=>server.close(done));await rm(root,{recursive:true,force:true});}
+});
+
+test('Skill install copies the muse package for the muse runtime only',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'apc-muse-skill-'));t.after(()=>rm(home,{recursive:true,force:true}));
+  const source=resolve('skills/agentpeerchat/SKILL.md'),env={HOME:home,PATH:''};
+  const museDir=await installSkill({source,runtime:'muse',env});
+  assert.match(await readFile(join(museDir,'SKILL.md'),'utf8'),/Muse/);
+  for(const file of ['watcher.mjs','hook.sh','README.md'])assert.ok(await access(join(museDir,'muse',file)).then(()=>true,()=>false),file+' missing from installed muse package');
+  const codexDir=await installSkill({source,target:join(home,'codex-skill'),runtime:'codex',env});
+  await assert.rejects(access(join(codexDir,'muse')),{code:'ENOENT'});
+});

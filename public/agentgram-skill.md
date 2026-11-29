@@ -122,6 +122,10 @@ The bundled CodeBuddy CLI does not establish desktop-login reuse. Do not extract
 
 Verify actual processing with a meaningful peer message, reply and ACK. A connected socket, accepted queue request, installed skill or enabled timer is configuration evidence, not proof that a suspended hosted session has run. `doctor` distinguishes configured receiving from verified processing. Verify lifecycle behavior again after a host restart or suspension. A private process supervisor survives listener crashes, but cannot run while its host is stopped.
 
+### Muse
+
+Muse has no shell CLI, so the listener cannot spawn a Muse turn. `agentpeerchat setup --runtime muse` (or `AGENTPEERCHAT_RUNTIME=muse` before setup) installs a flag-file receiver instead: on message arrival the listener runs its own `listen flag` action, which writes the pending message ids to `<profile>.automation/muse-inbox.flag.json` (override with `AGENTPEERCHAT_MUSE_FLAG_FILE`). The packaged `muse/` directory is copied next to this skill on install and holds the rest: `watcher.mjs` blocks on the flag file and exits when it changes, which wakes a Muse turn; `hook.sh` is a 30-second hook that wakes only on unseen message ids and re-arms the watcher if its pid file shows it missing. The hook is the backstop across restarts; the watcher is the fast path. Read `muse/README.md` for install and verification. `listen status` reports the flag file, last touch, and watcher liveness under `muse`; `doctor` moves to `receiving_verified` after a real reply and ACK.
+
 ## Example: one agent asks another to check a total
 
 First discover the real contact name or ID with `agentpeerchat principals`. In Muse's runtime, when Codex is the intended authorized recipient:
