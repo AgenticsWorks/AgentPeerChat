@@ -52,20 +52,54 @@ export function mergeMuseFlagIds(previous,current,limit=20){
   for(const id of [...(previous||[]),...(current||[])])if(typeof id==='string'&&/^msg_[A-Za-z0-9_]+$/.test(id)&&!seen.has(id)){seen.add(id);merged.push(id);}
   return merged.slice(-limit);
 }
+// Persistent cache of message ids already observed acked, next to the flag
+// file. Every quiet `listen run` used to re-fetch receipts for all retained
+// ids (up to 20, every 30s); known ACKs are now skipped. The cache is
+// pruned to the ids the flag file still names (the `retain` list), so it
+// stays bounded, and only this cache file is ever written — never the flag
+// file — so reconciling acks never wakes the watcher. The returned sets
+// are always correct even if the cache write fails.
+async function museAckedIds(flagFile,identity,ids,retain=ids){
+  const ackedPath=join(dirname(flagFile),'muse-hook-acked.json');
+  let known=[];try{known=await readJSON(ackedPath,null);}catch{known=[];}
+  if(!Array.isArray(known))known=[];
+  const knownSet=new Set((Array.isArray(known)?known:[]).filter(id=>typeof id==='string'));
+  const retainSet=new Set(retain);
+  const acked=new Set([...knownSet].filter(id=>retainSet.has(id)));
+  const unacked=[];
+  for(const id of ids){
+    if(acked.has(id))continue;
+    try{
+      const receipt=await requestJSON(identity.url.replace(/\/$/,'')+'/api/v1/messages/'+encodeURIComponent(id),{token:identity.token});
+      if(receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at))acked.add(id);
+      else unacked.push(id);
+    }catch{unacked.push(id);/* One unreadable receipt must not fail the whole check. */}
+  }
+  const next=[...acked].slice(-20);
+  if(next.length!==known.length||next.some((id,i)=>id!==known[i])){try{await privateWrite(ackedPath,next);}catch{}}
+  return {acked,unacked};
+}
 // Count how many of the ids the flag file has ever named are now acked. The
 // Muse turn runs after the flag is written, so acks only appear on later
 // checks; this is what lets doctor verify a real Muse reply + ACK.
 async function museAckCount(flagFile,identity){
   let flagged;try{flagged=await readJSON(flagFile,null);}catch{return 0;}
   const ids=Array.isArray(flagged?.flagged_message_ids)?flagged.flagged_message_ids.slice(0,20):[];
-  let count=0;
-  for(const id of ids){
-    try{
-      const receipt=await requestJSON(identity.url.replace(/\/$/,'')+'/api/v1/messages/'+encodeURIComponent(id),{token:identity.token});
-      if(receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at))count++;
-    }catch{/* One unreadable receipt must not fail the whole check. */}
-  }
-  return count;
+  if(!ids.length)return 0;
+  return (await museAckedIds(flagFile,identity,ids)).acked.size;
+}
+// The flag file's pending ids minus the ones already acked. `listen status`
+// reports this instead of the raw snapshot, so an ACK observed by a quiet
+// tick shows up immediately instead of lingering until another event
+// rewrites the flag file. Falls back to the snapshot on any failure, so
+// status still works when the relay is unreachable.
+async function musePendingIds(flagFile,identity){
+  let flag;try{flag=await readJSON(flagFile,null);}catch{return null;}
+  const ids=Array.isArray(flag?.pending_message_ids)?flag.pending_message_ids:[];
+  if(!ids.length)return [];
+  const flagged=Array.isArray(flag?.flagged_message_ids)?flag.flagged_message_ids:[];
+  try{return (await museAckedIds(flagFile,identity,ids,flagged)).unacked;}
+  catch{return ids;}
 }
 function resolveCliPath(cli){
   if(cli&&typeof cli==='string')return resolve(cli);
@@ -244,7 +278,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
             try{process.kill(pidData.pid,0);watcher.alive=true;}catch{watcher.alive=false;}
           }
         }catch{/* A missing or unreadable pid file means no watcher is known. */}
-        museHook={flag_file:flagFile,last_touch:flag?.touched_at||null,pending_message_ids:Array.isArray(flag?.pending_message_ids)?flag.pending_message_ids:[],flagged_message_ids:Array.isArray(flag?.flagged_message_ids)?flag.flagged_message_ids:[],watcher};
+        museHook={flag_file:flagFile,last_touch:flag?.touched_at||null,pending_message_ids:(await musePendingIds(flagFile,identity))??(Array.isArray(flag?.pending_message_ids)?flag.pending_message_ids:[]),flagged_message_ids:Array.isArray(flag?.flagged_message_ids)?flag.flagged_message_ids:[],watcher};
       }
     }
     return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent','muse-hook':museHook,last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length};

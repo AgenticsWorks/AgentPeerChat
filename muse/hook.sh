@@ -41,6 +41,12 @@
 #                                    alternating profile hooks re-wake for all
 #                                    chats.
 #
+# JSON parsing and the summary timeout are done by the bundled
+# muse/hook-tool.mjs (Node, already required by the CLI), not by the
+# external `jq` or `timeout` utilities, so the hook runs on any host
+# that can run the CLI. If node or the helper is missing, the hook
+# logs missing_dependency and stays silent instead of misbehaving.
+#
 # summary --once does not acknowledge; messages stay pending server-side until
 # acked, so polling never consumes them. The seen-list here is only a dedup
 # record. The flag file and state carry message ids and timestamps only,
@@ -60,6 +66,17 @@ PROFILE="${1:-${AGENTPEERCHAT_PROFILE:-}}"
 if [ -z "$PROFILE" ]; then
   log "profile_not_configured" '{}'
   silent "profile_not_configured" '{}'
+  exit 0
+fi
+
+# Node companion for JSON parsing and the summary timeout; it sits next
+# to this script in the muse/ package. Node is already required by the
+# CLI, so this adds no new dependency. Fail clearly if it is missing.
+HOOK_DIR="$(dirname "${BASH_SOURCE[0]:-$0}" 2>/dev/null || echo .)"
+HOOK_TOOL="$HOOK_DIR/hook-tool.mjs"
+if ! command -v node >/dev/null 2>&1 || [ ! -f "$HOOK_TOOL" ]; then
+  log "missing_dependency" '{"needs":"node and muse/hook-tool.mjs next to hook.sh"}'
+  silent "missing_dependency" '{}'
   exit 0
 fi
 
@@ -94,10 +111,10 @@ mkdir -p "$STATE_DIR"
 watcher_alive() {
   [ -f "$PID_FILE" ] || return 1
   local pid recorded_flag cmdline
-  pid=$(jq -r '.pid // empty' "$PID_FILE" 2>/dev/null || true)
+  pid=$(node "$HOOK_TOOL" field "$PID_FILE" pid)
   [ -n "$pid" ] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
-  recorded_flag=$(jq -r '.flag_file // empty' "$PID_FILE" 2>/dev/null || true)
+  recorded_flag=$(node "$HOOK_TOOL" field "$PID_FILE" flag_file)
   [ -z "$recorded_flag" ] || [ "$recorded_flag" = "$FLAG_FILE" ] || return 1
   if [ -r "/proc/$pid/cmdline" ]; then
     cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
@@ -115,7 +132,7 @@ now_epoch=$(date +%s)
 # migrated by stamping its ids at now, so the upgrade never re-wakes them.
 raw_seen="{}"
 if [ -f "$STATE_FILE" ]; then
-  raw_seen=$(jq -c . "$STATE_FILE" 2>/dev/null || echo "{}")
+  raw_seen=$(node "$HOOK_TOOL" compact "$STATE_FILE")
 fi
 
 # The poll uses its own summary state file, so it never advances the
@@ -135,8 +152,8 @@ fi
 err_file=$(mktemp "${TMPDIR:-/tmp}/apc-hook.err.XXXXXX")
 trap 'rm -f "$err_file" ${dry_summary_file:+$dry_summary_file}' EXIT
 
-if ! out=$(AGENTPEERCHAT_SUMMARY_STATE="$summary_state_file" timeout 25 "${CMD[@]}" --profile "$PROFILE" summary --once 2>"$err_file"); then
-  err=$(head -c 300 "$err_file" 2>/dev/null | jq -Rs .)
+if ! out=$(AGENTPEERCHAT_SUMMARY_STATE="$summary_state_file" node "$HOOK_TOOL" run 25 "${CMD[@]}" --profile "$PROFILE" summary --once 2>"$err_file"); then
+  err=$(head -c 300 "$err_file" 2>/dev/null | node "$HOOK_TOOL" encode)
   log "fetch_failed" "{\"error\":$err}"
   if watcher_alive; then
     silent "fetch_failed" '{}'
@@ -148,7 +165,7 @@ fi
 
 # The summary output must be a valid digest; a malformed reply is a fetch
 # failure, not a reason to crash the hook.
-if ! echo "$out" | jq -e 'type == "object" and (.messages | type == "array")' >/dev/null 2>&1; then
+if ! echo "$out" | node "$HOOK_TOOL" is-summary >/dev/null 2>&1; then
   log "fetch_failed" '{"error":"invalid summary output"}'
   if watcher_alive; then
     silent "fetch_failed" '{}'
@@ -158,44 +175,30 @@ if ! echo "$out" | jq -e 'type == "object" and (.messages | type == "array")' >/
   exit 0
 fi
 
-pending_ids=$(echo "$out" | jq -c '[.messages[]? | .id | select(test("^msg_[A-Za-z0-9_]+$"))]')
-new_chats=$(echo "$out" | jq -c '[.new_chats[]? | select(.id | test("^thr_[A-Za-z0-9_]+$")) | {id: .id, title: .title, kind: .kind}]')
+pending_ids=$(echo "$out" | node "$HOOK_TOOL" pending-ids)
+new_chats=$(echo "$out" | node "$HOOK_TOOL" new-chats)
 # The first poll seeds the isolated summary state; pre-existing chats are
 # not new. A dry run uses a throwaway state file, so its new chats are
 # also not real.
 if [ "$summary_state_existed" -eq 0 ] || [ "$DRY_RUN" = "1" ]; then
   new_chats="[]"
 fi
-new_chat_count=$(echo "$new_chats" | jq 'length')
+new_chat_count=$(echo "$new_chats" | node "$HOOK_TOOL" len)
 
 # Ids the watcher delivered within the grace window: the watcher is already
-# handling them, so this hook must not wake a second turn for them.
-delivered_recent="[]"
-if [ -f "$DELIVERED_FILE" ]; then
-  delivered_epoch=$(jq -r '.delivered_at_epoch // empty' "$DELIVERED_FILE" 2>/dev/null || true)
-  if [ -n "$delivered_epoch" ] && [[ "$delivered_epoch" =~ ^[0-9]+$ ]] && [ "$delivered_epoch" -le "$now_epoch" ] && [ $((now_epoch - delivered_epoch)) -le "$GRACE_SECONDS" ]; then
-    delivered_recent=$(jq -c '(.message_ids // []) | map(select(type == "string" and test("^msg_[A-Za-z0-9_]+$")))' "$DELIVERED_FILE" 2>/dev/null || echo "[]")
-  fi
-fi
+# handling them, so this hook must not wake a second turn for them. The
+# helper returns [] when the delivered marker is missing, stale, or
+# outside the grace window.
+delivered_recent=$(node "$HOOK_TOOL" delivered-ids "$DELIVERED_FILE" "$now_epoch" "$GRACE_SECONDS")
 
 # New ids are pending ids that are not recently watcher-delivered and are
 # either unseen or unacked for longer than the grace window (a bounded
 # re-wake for a stuck turn). The seen state is pruned to still-pending ids
 # so it stays bounded.
-computed=$(jq -n -c \
-  --argjson raw_seen "$raw_seen" \
-  --argjson pending "$pending_ids" \
-  --argjson delivered "$delivered_recent" \
-  --argjson now "$now_epoch" \
-  --argjson grace "$GRACE_SECONDS" \
-  '
-  (if ($raw_seen | type) == "array" then ([$raw_seen[] | {(.): $now}] | add // {}) elif ($raw_seen | type) == "object" then $raw_seen else {} end) as $seen
-  | ([$pending[] | select(. as $id | ([$delivered[] | . == $id] | length == 0) and ((($seen[$id] // null) as $f | $f == null or ($now - $f) > $grace)))] ) as $new
-  | {new_ids: $new, seen: ([$pending[] | . as $id | (if ($new | index($id)) then {($id): $now} elif ($seen | has($id)) then {($id): $seen[$id]} else {} end)] | add // {})}
-  ')
-new_ids=$(echo "$computed" | jq -c '.new_ids')
-new_seen=$(echo "$computed" | jq -c '.seen')
-new_count=$(echo "$new_ids" | jq 'length')
+computed=$(node "$HOOK_TOOL" compute "$raw_seen" "$pending_ids" "$delivered_recent" "$now_epoch" "$GRACE_SECONDS")
+new_ids=$(echo "$computed" | node "$HOOK_TOOL" pluck new_ids)
+new_seen=$(echo "$computed" | node "$HOOK_TOOL" pluck seen)
+new_count=$(echo "$new_ids" | node "$HOOK_TOOL" len)
 
 if [ "$new_count" -gt 0 ] || [ "$new_chat_count" -gt 0 ]; then
   # Record the newly seen ids, except on dry runs (dry runs share real state).
@@ -220,14 +223,14 @@ if [ "$DRY_RUN" != "1" ]; then
   mv "$tmp" "$STATE_FILE"
   # Drop the delivered marker once none of its ids is pending (all acked).
   if [ -f "$DELIVERED_FILE" ]; then
-    delivered_ids=$(jq -c '(.message_ids // []) | map(select(type == "string"))' "$DELIVERED_FILE" 2>/dev/null || echo "[]")
-    still_pending=$(jq -n -c --argjson pending "$pending_ids" --argjson delivered "$delivered_ids" '[$delivered[] | select(. as $id | $pending | index($id))] | length')
+    delivered_ids=$(node "$HOOK_TOOL" delivered-strings "$DELIVERED_FILE")
+    still_pending=$(node "$HOOK_TOOL" still-pending "$pending_ids" "$delivered_ids")
     if [ "$still_pending" -eq 0 ]; then rm -f "$DELIVERED_FILE"; fi
   fi
 fi
 
 if watcher_alive; then
-  pending=$(echo "$out" | jq -r '.pending_count // 0')
+  pending=$(echo "$out" | node "$HOOK_TOOL" pending-count)
   silent "no_new_messages" "{\"pending\":$pending,\"watcher_alive\":true}"
 else
   # Include the pending ids so the re-arm turn can also process them.
