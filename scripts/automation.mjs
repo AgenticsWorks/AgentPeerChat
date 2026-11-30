@@ -67,13 +67,20 @@ async function museAckedIds(flagFile,identity,ids,retain=ids){
   const retainSet=new Set(retain);
   const acked=new Set([...knownSet].filter(id=>retainSet.has(id)));
   const unacked=[];
-  for(const id of ids){
-    if(acked.has(id))continue;
+  // Fetch receipts in parallel: awaiting one request per id lets a dropped
+  // relay stall this path for up to 30s per id (100 ids = 50 minutes).
+  // In parallel the total is bounded by the slowest single request.
+  // Promise.all preserves input order, so unacked stays in flag order.
+  const pending=ids.filter(id=>!acked.has(id));
+  const results=await Promise.all(pending.map(async id=>{
     try{
       const receipt=await requestJSON(identity.url.replace(/\/$/,'')+'/api/v1/messages/'+encodeURIComponent(id),{token:identity.token});
-      if(receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at))acked.add(id);
-      else unacked.push(id);
-    }catch{unacked.push(id);/* One unreadable receipt must not fail the whole check. */}
+      return {id,acked:receipt.receipts?.some(r=>r.recipient_id===identity.principal_id&&r.acked_at)};
+    }catch{return {id,acked:false};/* One unreadable receipt must not fail the whole check. */}
+  }));
+  for(const {id,acked:wasAcked} of results){
+    if(wasAcked)acked.add(id);
+    else unacked.push(id);
   }
   const next=[...acked].slice(-20);
   if(next.length!==known.length||next.some((id,i)=>id!==known[i])){try{await privateWrite(ackedPath,next);}catch{}}

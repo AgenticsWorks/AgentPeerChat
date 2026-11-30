@@ -34,9 +34,12 @@ const MSG_ID=/^msg_[A-Za-z0-9_]+$/;
 const THREAD_ID=/^thr_[A-Za-z0-9_]+$/;
 
 async function readStdin(){
-  let data='';
-  for await (const chunk of process.stdin)data+=chunk;
-  return data;
+  // Collect the raw chunks and decode once: decoding each chunk
+  // separately turns a multibyte character split at a stream boundary
+  // into replacement characters.
+  const chunks=[];
+  for await (const chunk of process.stdin)chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
 }
 function parse(text,fallback){
   try{const value=JSON.parse(text);return value===undefined?fallback:value;}catch{return fallback;}
@@ -109,7 +112,10 @@ if(command==='field'){
   const deliveredSet=new Set(Array.isArray(delivered)?delivered:[]);
   const fresh=id=>{
     const stamp=seen[id];
-    return typeof stamp!=='number'||!Number.isFinite(stamp)||(now-stamp)>grace;
+    // A stamp in the future (clock rollback) is stale, not recently seen,
+    // or retries are suppressed until wall time catches up — matching
+    // delivered-ids, which already treats a future epoch as stale.
+    return typeof stamp!=='number'||!Number.isFinite(stamp)||stamp>now||(now-stamp)>grace;
   };
   const pendingList=Array.isArray(pending)?pending.filter(id=>typeof id==='string'):[];
   const newIds=pendingList.filter(id=>!deliveredSet.has(id)&&fresh(id));

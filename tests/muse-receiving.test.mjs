@@ -259,6 +259,21 @@ test('Muse hook-tool replaces jq and timeout with Node',async t=>{
   // and a legacy plain id list is migrated by stamping at now.
   assert.equal((await runTool(['compute','{"msg_a":100}','["msg_a","msg_b"]','[]','500','600'])).stdout,'{"new_ids":["msg_b"],"seen":{"msg_a":100,"msg_b":500}}');
   assert.equal((await runTool(['compute','["msg_old"]','["msg_old","msg_new"]','[]','500','600'])).stdout,'{"new_ids":["msg_new"],"seen":{"msg_old":500,"msg_new":500}}');
+  // A stamp in the future (clock rollback) is stale, so the id re-wakes.
+  assert.equal((await runTool(['compute','{"msg_a":900}','["msg_a"]','[]','500','600'])).stdout,'{"new_ids":["msg_a"],"seen":{"msg_a":500}}');
+  // A multibyte character split across stdin chunks must round-trip, not
+  // become replacement characters: write the UTF-8 bytes in two halves,
+  // split inside the last character.
+  const multi='héllo 🌍',multiBytes=Buffer.from(multi,'utf8'),splitAt=multiBytes.length-2;
+  const multiOut=await new Promise((ok,fail)=>{
+    const child=spawn(process.execPath,[tool,'encode'],{stdio:['pipe','pipe','pipe']});
+    let stdout='';child.stdout.on('data',c=>stdout+=c);
+    child.once('error',fail);
+    child.once('close',code=>ok({code,stdout}));
+    child.stdin.write(multiBytes.subarray(0,splitAt));
+    setTimeout(()=>{child.stdin.write(multiBytes.subarray(splitAt));child.stdin.end();},10);
+  });
+  assert.equal(multiOut.stdout,JSON.stringify(multi));
   assert.equal((await runTool(['pluck','new_ids'],'{"new_ids":["msg_b"],"seen":{}}')).stdout,'["msg_b"]');
   const deliveredFile=join(dir,'delivered.json');
   await writeFile(deliveredFile,JSON.stringify({delivered_at_epoch:450,message_ids:['msg_a','msg_b']}));
@@ -281,7 +296,7 @@ test('Muse hook runs without jq or timeout on PATH',async t=>{
   // Minimal PATH: node plus the coreutils the hook needs, but no jq and
   // no timeout. The stub CLI answers summary --once with one message.
   await symlink(process.execPath,join(bin,'node'));
-  for(const tool of ['date','mkdir','mktemp','rm','mv','head','kill','tr','dirname','basename']){
+  for(const tool of ['date','mkdir','mktemp','rm','mv','head','tr','dirname','basename']){
     const found=await ['/usr/bin/','/bin/'].reduce(async(promise,prefix)=>{
       const found=await promise;if(found)return found;
       return access(prefix+tool).then(()=>prefix+tool,()=>null);

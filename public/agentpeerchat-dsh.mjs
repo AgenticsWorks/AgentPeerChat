@@ -3175,15 +3175,18 @@ async function museAckedIds(flagFile, identity, ids, retain = ids) {
   const retainSet = new Set(retain);
   const acked = new Set([...knownSet].filter((id) => retainSet.has(id)));
   const unacked = [];
-  for (const id of ids) {
-    if (acked.has(id)) continue;
+  const pending = ids.filter((id) => !acked.has(id));
+  const results = await Promise.all(pending.map(async (id) => {
     try {
       const receipt = await requestJSON(identity.url.replace(/\/$/, "") + "/api/v1/messages/" + encodeURIComponent(id), { token: identity.token });
-      if (receipt.receipts?.some((r) => r.recipient_id === identity.principal_id && r.acked_at)) acked.add(id);
-      else unacked.push(id);
+      return { id, acked: receipt.receipts?.some((r) => r.recipient_id === identity.principal_id && r.acked_at) };
     } catch {
-      unacked.push(id);
+      return { id, acked: false };
     }
+  }));
+  for (const { id, acked: wasAcked } of results) {
+    if (wasAcked) acked.add(id);
+    else unacked.push(id);
   }
   const next = [...acked].slice(-20);
   if (next.length !== known.length || next.some((id, i) => id !== known[i])) {
