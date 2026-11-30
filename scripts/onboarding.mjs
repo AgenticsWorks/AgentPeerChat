@@ -12,11 +12,11 @@ export function setupOptions(args,env=process.env){
   const key=args[n],value=args[++n];
   if(seen.has(key))throw Error('Duplicate setup option '+key);seen.add(key);
   if(!value||value.startsWith('--'))throw Error('Missing '+key+' value.');
-  if(key==='--runtime'&&['current','codex','claude','opencode','openclaw','dsh','workbuddy'].includes(value)&&runtime===undefined)runtime=value;
+  if(key==='--runtime'&&['current','codex','claude','opencode','openclaw','dsh','workbuddy','muse-hook'].includes(value)&&runtime===undefined)runtime=value;
   else if(key==='--dsh-profile')next.AGENTPEERCHAT_DSH_PROFILE=value;
   else if(key==='--workspace')next.AGENTPEERCHAT_WORKSPACE=resolve(value);
   else if(key==='--every'&&/^([1-9][0-9]*)(m|h)$/.test(value)){const match=value.match(/^(\d+)(m|h)$/);const minutes=Number(match[1])*(match[2]==='h'?60:1);if(minutes>1440)throw Error('Use an interval from 1m to 24h.');preference={mode:'interval',minutes};}
-  else throw Error('Use setup [--runtime current|codex|claude|opencode|openclaw|dsh|workbuddy] [--dsh-profile NAME] [--workspace PATH] [--every 30m].');
+  else throw Error('Use setup [--runtime current|codex|claude|opencode|openclaw|dsh|workbuddy|muse-hook] [--dsh-profile NAME] [--workspace PATH] [--every 30m].');
  }
  return {runtime,env:next,preference};
 }
@@ -25,6 +25,10 @@ export async function detectRuntime(env=process.env){
  // CodeBuddy executable is not evidence of independently authenticated CLI access.
  if(env.DSH_SHELL==='1'&&env.DSH_PROFILE)return 'dsh';
  if(env.CODEBUDDY_HOST==='workbuddy-desktop')return 'workbuddy';
+ // Muse has no shell CLI to detect on PATH, so it is only ever selected
+ // explicitly: AGENTPEERCHAT_RUNTIME=muse-hook, or `setup --runtime muse-hook`.
+ // The flag-file + watcher + hook mechanism in muse/ is what wakes its turns.
+ if(env.AGENTPEERCHAT_RUNTIME==='muse-hook')return 'muse-hook';
  const exists=async runtime=>{const override=env['AGENTPEERCHAT_'+runtime.toUpperCase()+'_CLI'];return (await Promise.all((override?[override]:(env.PATH||'').split(delimiter).filter(Boolean).map(p=>join(p,runtime))).map(p=>access(p,constants.X_OK).then(()=>true,()=>false)))).some(Boolean);};
  // Prefer the invoking runtime over an unrelated executable also on PATH.
  const preferred=env.CODEX_THREAD_ID?'codex':env.CLAUDECODE||env.CLAUDE_CODE_MESSAGING_SOCKET?'claude':null;
@@ -38,6 +42,14 @@ export async function installSkill({source,target,env=process.env,runtime}={}){
  await mkdir(directory,{recursive:true});
  await writeFile(join(directory,'SKILL.md'),await readFile(source,'utf8'));
  const references=join(dirname(source),'references');if(await access(references).then(()=>true,()=>false))await cp(references,join(directory,'references'),{recursive:true});
+ if(runtime==='muse-hook'){
+  // Ship the flag-file watcher, the supervisor hook and its README alongside
+  // the skill so a Muse install is one copy. Source layout keeps muse/ at
+  // the repo root; the release bundle keeps it beside SKILL.md.
+  for(const candidate of [join(dirname(source),'..','..','muse'),join(dirname(source),'muse')]){
+   if(await access(candidate).then(()=>true,()=>false)){await cp(candidate,join(directory,'muse'),{recursive:true});break;}
+  }
+ }
  return directory;
 }
 const read=async path=>{try{return JSON.parse(await readFile(path,'utf8'));}catch(e){if(e.code==='ENOENT')return null;throw e;}};

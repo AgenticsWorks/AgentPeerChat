@@ -83,7 +83,7 @@ test('CLI wake setup uses only authenticated read routes, keeps preferences, nev
  assert.equal((await run(setup)).code,1);setupUrlOverride=undefined;
  principalId='agt_wrong';assert.equal((await run(setup)).code,1);principalId='agt_fixture';
  const before=requests.length;
- for(const args of [['setup'],['setup','--runtime','muse'],['status','--token','secret'],['setup','--runtime','grokbot','--url','secret']])assert.equal((await run(args)).code,1);
+ for(const args of [['setup'],['setup','--runtime','muse-hook'],['status','--token','secret'],['setup','--runtime','grokbot','--url','secret']])assert.equal((await run(args)).code,1);
  assert.equal((await run(setup,{AGENTPEERCHAT_URL:'https://different.test'})).code,1);
  assert.equal(requests.length,before,'invalid arguments or a foreign URL must not make requests');
  assert.equal(await readFile(profile,'utf8'),profileBefore,'setup must not overwrite the saved identity');

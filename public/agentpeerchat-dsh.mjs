@@ -2638,6 +2638,7 @@ var DshMailbox = class {
 // scripts/automation.mjs
 import { readFile as readFile6, writeFile as writeFile5, mkdir as mkdir8, rename as rename6, rm as rm8, open as open5, copyFile, access as access4, chmod as chmod4 } from "node:fs/promises";
 import { dirname as dirname4, join as join10, resolve as resolve5, isAbsolute as isAbsolute3, delimiter as delimiter3 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { constants as constants3 } from "node:fs";
 import { homedir } from "node:os";
 import { randomUUID as randomUUID8, createHash as createHash7 } from "node:crypto";
@@ -2975,7 +2976,15 @@ function validateRuntimeResult(output, protocol) {
     if (!event || typeof event !== "object") continue;
     if (event.type === "result" && (event.is_error || event.permission_denials?.length) || event.type === "turn.failed")
       throw Error("Model runtime failed or denied required tools. Messages remain pending; inspect runtime permissions.");
+    if (protocol === "muse-hook" && event.type === "muse-hook-flag" && event.ok === true) completed = true;
     if (protocol === "codex" && event.type === "turn.completed" || protocol === "claude" && event.type === "result" && event.subtype === "success" && event.is_error === false) completed = true;
+  }
+  if (protocol === "muse-hook" && !completed) {
+    try {
+      const whole = JSON.parse(output);
+      if (whole && whole.type === "muse-hook-flag" && whole.ok === true) completed = true;
+    } catch {
+    }
   }
   if (protocol && !completed) throw Error("Model runtime did not report successful completion. Check runtime login and output format; messages remain pending.");
 }
@@ -3134,6 +3143,91 @@ var privateWrite = async (path, value) => {
     await rm8(temporary, { force: true });
   }
 };
+function museFlagPath(settings, root, env = process.env) {
+  const override = env.AGENTPEERCHAT_MUSE_HOOK_FLAG_FILE;
+  if (override && typeof override === "string" && override.trim()) return resolve5(override);
+  if (typeof settings?.flag_file === "string" && settings.flag_file.trim()) return resolve5(settings.flag_file);
+  return join10(root, "muse-hook-inbox.flag.json");
+}
+function museWatcherPidPath(flagFile, env = process.env) {
+  const override = env.AGENTPEERCHAT_MUSE_HOOK_WATCHER_PID_FILE;
+  if (override && typeof override === "string" && override.trim()) return resolve5(override);
+  return join10(dirname4(flagFile), "muse-hook-watcher.pid");
+}
+function mergeMuseFlagIds(previous, current, limit = 20) {
+  const seen = /* @__PURE__ */ new Set(), merged = [];
+  for (const id of [...previous || [], ...current || []]) if (typeof id === "string" && /^msg_[A-Za-z0-9_]+$/.test(id) && !seen.has(id)) {
+    seen.add(id);
+    merged.push(id);
+  }
+  return merged.slice(-limit);
+}
+async function museAckedIds(flagFile, identity, ids, retain = ids) {
+  const ackedPath = join10(dirname4(flagFile), "muse-hook-acked.json");
+  let known = [];
+  try {
+    known = await readJSON(ackedPath, null);
+  } catch {
+    known = [];
+  }
+  if (!Array.isArray(known)) known = [];
+  const knownSet = new Set((Array.isArray(known) ? known : []).filter((id) => typeof id === "string"));
+  const retainSet = new Set(retain);
+  const acked = new Set([...knownSet].filter((id) => retainSet.has(id)));
+  const unacked = [];
+  const pending = ids.filter((id) => !acked.has(id));
+  const results = await Promise.all(pending.map(async (id) => {
+    try {
+      const receipt = await requestJSON(identity.url.replace(/\/$/, "") + "/api/v1/messages/" + encodeURIComponent(id), { token: identity.token });
+      return { id, acked: receipt.receipts?.some((r) => r.recipient_id === identity.principal_id && r.acked_at) };
+    } catch {
+      return { id, acked: false };
+    }
+  }));
+  for (const { id, acked: wasAcked } of results) {
+    if (wasAcked) acked.add(id);
+    else unacked.push(id);
+  }
+  const next = [...acked].slice(-20);
+  if (next.length !== known.length || next.some((id, i) => id !== known[i])) {
+    try {
+      await privateWrite(ackedPath, next);
+    } catch {
+    }
+  }
+  return { acked, unacked };
+}
+async function museAckCount(flagFile, identity) {
+  let flagged;
+  try {
+    flagged = await readJSON(flagFile, null);
+  } catch {
+    return 0;
+  }
+  const ids = Array.isArray(flagged?.flagged_message_ids) ? flagged.flagged_message_ids.slice(0, 20) : [];
+  if (!ids.length) return 0;
+  return (await museAckedIds(flagFile, identity, ids)).acked.size;
+}
+async function musePendingIds(flagFile, identity) {
+  let flag;
+  try {
+    flag = await readJSON(flagFile, null);
+  } catch {
+    return null;
+  }
+  const ids = Array.isArray(flag?.pending_message_ids) ? flag.pending_message_ids : [];
+  if (!ids.length) return [];
+  const flagged = Array.isArray(flag?.flagged_message_ids) ? flag.flagged_message_ids : [];
+  try {
+    return (await museAckedIds(flagFile, identity, ids, flagged)).unacked;
+  } catch {
+    return ids;
+  }
+}
+function resolveCliPath(cli) {
+  if (cli && typeof cli === "string") return resolve5(cli);
+  return join10(dirname4(fileURLToPath(import.meta.url)), "..", "cli", "agentpeerchat.mjs");
+}
 async function readJSON(path, fallback) {
   try {
     return JSON.parse(await readFile6(path, "utf8"));
@@ -3218,7 +3312,16 @@ function flags(args) {
 }
 async function runtimeRecipe(runtime, workspace, env = process.env, cli) {
   if (runtime === "workbuddy") throw Error("WorkBuddy uses its native local task scheduler. Run setup --runtime workbuddy and read the generated native_wake plan; the bundled CodeBuddy CLI does not establish desktop login or wake capability.");
-  if (!["codex", "claude", "opencode", "openclaw"].includes(runtime)) throw new Error("Use --runtime codex, claude, opencode or openclaw, or provide your runtime with --runner-file.");
+  if (runtime === "muse-hook") {
+    const cliPath = resolveCliPath(cli);
+    await access4(cliPath).catch(() => {
+      throw new Error("The AgentPeerChat CLI entrypoint could not be found for the muse-hook flag runner.");
+    });
+    let cwd2 = resolve5(workspace || process.cwd());
+    await access4(cwd2);
+    return { argv: [process.execPath, cliPath, "listen", "flag"], cwd: cwd2, timeout_seconds: 30, result_protocol: "muse-hook" };
+  }
+  if (!["codex", "claude", "opencode", "openclaw"].includes(runtime)) throw new Error("Use --runtime codex, claude, opencode, openclaw or muse-hook, or provide your runtime with --runner-file.");
   let cwd = resolve5(workspace || process.cwd());
   await access4(cwd);
   const override = env["AGENTPEERCHAT_" + runtime.toUpperCase() + "_CLI"];
@@ -3406,7 +3509,36 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
       direct.state = "stopped";
       direct.endpoint = null;
     }
-    return { native: await dshStatus(profile), manager: settings?.manager || "systemd", persistence: settings?.manager === "process" ? "host_lifetime" : "service_manager", process: managed, receiving_transport: settings?.realtime ? "websocket_with_periodic_fallback" : "periodic", realtime: { ...stream, ...direct ? { direct } : {}, active: streamActive, connected: streamActive && (!managed || stream?.process_id === managed.worker_pid) && stream?.connected === true && Date.now() - Date.parse(stream.last_heartbeat_at || stream.connected_at) < 12e4 }, delivery_mode: settings?.delivery_mode || "independent", last_wake_check: await lastWake(), installed: Boolean(settings), active: active2, enabled, task_id: settings ? managed ? unit + ".process" : unit + ".timer" : null, interval_seconds: settings?.every_seconds || null, last_check: await identityState(statePath), last_model_check: await identityState(join10(root, "last-model.json")), queued: (await queue()).filter((j) => !j.completed_at && !j.cancelled).length, failed_queued: (await queue()).filter((j) => !j.completed_at && !j.cancelled && j.last_error).length };
+    let museHook = null;
+    if (settings) {
+      const installedRunner2 = settings.runner_file ? await readJSON(settings.runner_file, null) : null;
+      if (installedRunner2?.result_protocol === "muse-hook") {
+        const flagFile = museFlagPath(settings, root, env);
+        let flag = null;
+        try {
+          flag = await readJSON(flagFile, null);
+        } catch {
+          flag = null;
+        }
+        const pidFile = museWatcherPidPath(flagFile, env);
+        let watcher = { pid_file: pidFile, pid: null, alive: false };
+        try {
+          const pidData = await readJSON(pidFile, null);
+          if (Number.isInteger(pidData?.pid)) {
+            watcher.pid = pidData.pid;
+            try {
+              process.kill(pidData.pid, 0);
+              watcher.alive = true;
+            } catch {
+              watcher.alive = false;
+            }
+          }
+        } catch {
+        }
+        museHook = { flag_file: flagFile, last_touch: flag?.touched_at || null, pending_message_ids: await musePendingIds(flagFile, identity) ?? (Array.isArray(flag?.pending_message_ids) ? flag.pending_message_ids : []), flagged_message_ids: Array.isArray(flag?.flagged_message_ids) ? flag.flagged_message_ids : [], watcher };
+      }
+    }
+    return { native: await dshStatus(profile), manager: settings?.manager || "systemd", persistence: settings?.manager === "process" ? "host_lifetime" : "service_manager", process: managed, receiving_transport: settings?.realtime ? "websocket_with_periodic_fallback" : "periodic", realtime: { ...stream, ...direct ? { direct } : {}, active: streamActive, connected: streamActive && (!managed || stream?.process_id === managed.worker_pid) && stream?.connected === true && Date.now() - Date.parse(stream.last_heartbeat_at || stream.connected_at) < 12e4 }, delivery_mode: settings?.delivery_mode || "independent", "muse-hook": museHook, last_wake_check: await lastWake(), installed: Boolean(settings), active: active2, enabled, task_id: settings ? managed ? unit + ".process" : unit + ".timer" : null, interval_seconds: settings?.every_seconds || null, last_check: await identityState(statePath), last_model_check: await identityState(join10(root, "last-model.json")), queued: (await queue()).filter((j) => !j.completed_at && !j.cancelled).length, failed_queued: (await queue()).filter((j) => !j.completed_at && !j.cancelled && j.last_error).length };
   }
   if (["start", "stop", "restart"].includes(action)) {
     if (!settings || settings.manager !== "process") throw Error("Use these controls with an installed process listener.");
@@ -3451,7 +3583,7 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
     const manager = requested === "auto" ? systemdAvailable(Boolean(f.system), env) ? "systemd" : "process" : requested;
     if (manager === "systemd" && !systemdAvailable(Boolean(f.system), env)) throw Error("No usable systemd manager. Use --manager process or your runtime native scheduler.");
     if (manager === "process" && f.system) throw Error("--system requires --manager systemd; omit --system for a background process.");
-    if (Boolean(f["runner-file"]) === Boolean(f.runtime)) throw new Error("Choose --runtime codex|claude (no recipe needed), or --runner-file FILE for another runtime.");
+    if (Boolean(f["runner-file"]) === Boolean(f.runtime)) throw new Error("Choose --runtime codex|claude|muse-hook (no recipe needed), or --runner-file FILE for another runtime.");
     if (f.thread && f["session-socket"] || f.thread && f.runtime !== "codex" || f["session-socket"] && f.runtime !== "claude") throw new Error("Use --thread only with codex, or --session-socket only with claude.");
     const native = f.thread || f["session-socket"];
     const normal = f.runtime ? await runtimeRecipe(f.runtime, f.workspace, env, cli) : await readJSON(resolve5(f["runner-file"]), null);
@@ -3459,7 +3591,7 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
     if (runner?.mode !== "session" && (!Array.isArray(runner?.argv) || !runner.argv.length || !runner.argv.every((x) => typeof x === "string" && !/[\n\r\0]/.test(x)) || !isAbsolute3(runner.argv[0]) || !isAbsolute3(runner.cwd || ""))) throw new Error("Runner needs absolute argv[0] and cwd; arguments must be strings.");
     if (runner.argv) await access4(runner.argv[0]);
     await access4(runner.cwd);
-    if (runner.result_protocol !== void 0 && !["codex", "claude", "opencode", "openclaw"].includes(runner.result_protocol)) throw Error("Runner result_protocol must name a supported native host.");
+    if (runner.result_protocol !== void 0 && !["codex", "claude", "opencode", "openclaw", "muse-hook"].includes(runner.result_protocol)) throw Error("Runner result_protocol must name a supported native host.");
     const timeout = runner.timeout_seconds ?? 240;
     if (!Number.isInteger(timeout) || timeout < 10 || timeout > 1800) throw new Error("Runner timeout_seconds must be 10..1800.");
     const seconds = interval(f.every), system = Boolean(f.system);
@@ -3477,9 +3609,10 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
     const launcher = join10(bin, "agentpeerchat");
     await writeFile5(launcher, "#!/bin/sh\nexec " + shellQuote(process.execPath) + " " + shellQuote(cli) + ' "$@"\n', { mode: 448 });
     await chmod4(launcher, 448);
+    const flagFile = museFlagPath(settings, root, env);
     if (manager === "process") {
       await stopProcess(root);
-      await privateWrite(settingsPath, { every_seconds: seconds, system: false, manager, runner_file: recipePath, realtime: true, delivery_mode: native ? "session" : runner.mode === "native" ? "native" : "independent" });
+      await privateWrite(settingsPath, { every_seconds: seconds, system: false, manager, runner_file: recipePath, realtime: true, delivery_mode: native ? "session" : runner.mode === "native" ? "native" : "independent", flag_file: flagFile });
       await rm8(join10(root, "wake.json"), { force: true });
       await rm8(join10(root, "last-wake.json"), { force: true });
       const processEnv = { ...env, PATH: bin + delimiter3 + dirname4(cli) + delimiter3 + (env.PATH || "") };
@@ -3493,7 +3626,7 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
     streamService.push("Restart=always", "RestartSec=10s", "[Install]", "WantedBy=" + (system ? "multi-user.target" : "default.target"));
     await writeFile5(join10(unitDirectory, unit + "-realtime.service"), streamService.join("\n") + "\n", { mode: 420 });
     await writeFile5(join10(unitDirectory, unit + ".timer"), "[Unit]\nDescription=AgentPeerChat recurring mailbox check\n[Timer]\nOnActiveSec=2s\nOnUnitInactiveSec=" + seconds + "s\nAccuracySec=1s\nUnit=" + unit + ".service\n[Install]\nWantedBy=timers.target\n", { mode: 420 });
-    await privateWrite(settingsPath, { every_seconds: seconds, system, manager, unit_directory: unitDirectory, runner_file: recipePath, realtime: true, delivery_mode: native ? "session" : runner.mode === "native" ? "native" : "independent" });
+    await privateWrite(settingsPath, { every_seconds: seconds, system, manager, unit_directory: unitDirectory, runner_file: recipePath, realtime: true, delivery_mode: native ? "session" : runner.mode === "native" ? "native" : "independent", flag_file: flagFile });
     await rm8(join10(root, "wake.json"), { force: true });
     await rm8(join10(root, "last-wake.json"), { force: true });
     systemctl(system, "daemon-reload");
@@ -3596,7 +3729,26 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
       }
     });
   }
-  if (action !== "run") throw new Error("Use listen install --runtime codex|claude [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, foreground, or remove.");
+  if (action === "flag") {
+    if (!settings) throw new Error("No listener installed for this profile.");
+    const flagFile = museFlagPath(settings, root, env);
+    const page = await call(["inbox", "--page"]);
+    if (!Array.isArray(page.items)) throw new Error("Invalid pending page.");
+    const ids = page.items.map((m) => m.id).filter((id) => typeof id === "string" && /^msg_[A-Za-z0-9_]+$/.test(id));
+    let previous = null;
+    try {
+      previous = await readJSON(flagFile, null);
+    } catch {
+      previous = null;
+    }
+    const flagged = mergeMuseFlagIds(previous?.flagged_message_ids, ids);
+    const unchanged = previous && Array.isArray(previous.pending_message_ids) && JSON.stringify(previous.pending_message_ids) === JSON.stringify(ids) && JSON.stringify(previous.flagged_message_ids || []) === JSON.stringify(flagged) && previous.agent_id === identity.principal_id;
+    if (unchanged) return { type: "muse-hook-flag", ok: true, message_ids: ids, flag_file: flagFile, rewritten: false };
+    const value = { touched_at: (/* @__PURE__ */ new Date()).toISOString(), agent_id: identity.principal_id, pending_message_ids: ids, flagged_message_ids: flagged, flag_file: flagFile };
+    await privateWrite(flagFile, value);
+    return { type: "muse-hook-flag", ok: true, message_ids: ids, flag_file: flagFile, rewritten: true };
+  }
+  if (action !== "run") throw new Error("Use listen install --runtime codex|claude|muse-hook [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, foreground, or remove.");
   if (!settings) throw new Error("No listener installed for this profile.");
   let dispatched;
   try {
@@ -3694,15 +3846,28 @@ async function automation(command, args, { cli, env = process.env, nativeEngine 
         validateRuntimeResult(runtimeOutput, runner.result_protocol);
         state2.model_finished_at = (/* @__PURE__ */ new Date()).toISOString();
         state2.acknowledged = 0;
-        for (const id of processingIds) {
-          const receipt = await requestJSON(identity.url.replace(/\/$/, "") + "/api/v1/messages/" + encodeURIComponent(id), { token: identity.token });
-          if (receipt.receipts?.some((r) => r.recipient_id === identity.principal_id && r.acked_at)) state2.acknowledged++;
+        if (runner.result_protocol === "muse-hook") {
+          state2.acknowledged = await museAckCount(museFlagPath(settings, root, env), identity);
+        } else {
+          for (const id of processingIds) {
+            const receipt = await requestJSON(identity.url.replace(/\/$/, "") + "/api/v1/messages/" + encodeURIComponent(id), { token: identity.token });
+            if (receipt.receipts?.some((r) => r.recipient_id === identity.principal_id && r.acked_at)) state2.acknowledged++;
+          }
         }
         if (summary) state2.pending_after = (await call(["inbox"])).length;
         else {
           const after = await call(["probe"]);
           if (after.agent?.id !== identity.principal_id || typeof after.pending !== "boolean") throw new Error("Invalid mailbox probe response after model turn.");
           state2.pending_after = after.pending;
+        }
+      }
+      if (runner?.result_protocol === "muse-hook" && !pending && !changed) {
+        const acknowledged = await museAckCount(museFlagPath(settings, root, env), identity);
+        if (acknowledged > 0) {
+          const previousModel = await readJSON(join10(root, "last-model.json"), null);
+          if ((previousModel?.acknowledged || 0) < acknowledged) {
+            await privateWrite(join10(root, "last-model.json"), { principal_id: identity.principal_id, url: identity.url, checked_at: checkedAt, model_started: true, model_finished_at: (/* @__PURE__ */ new Date()).toISOString(), acknowledged, success: true, muse_reconciled: true });
+          }
         }
       }
       if (summary?.summary_state?.persisted) await rename6(candidate, cache);
