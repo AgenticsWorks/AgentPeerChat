@@ -14,7 +14,12 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
   const drafts = createDraftStore(), send = form.querySelector('[type=submit]');
   const members = () => getMembers().filter(person => person.id !== getMe()?.id && person.active !== 0 && person.active !== false);
   function close() { popup.hidden = true; input.setAttribute('aria-expanded','false'); input.removeAttribute('aria-activedescendant'); matches = []; }
-  function resize() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight,160) + 'px'; }
+  function resize() {
+    const list = document.querySelector('#message-list');
+    const atBottom = list && list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight < 100;
+    input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight,160) + 'px';
+    if (atBottom) list.scrollTop = list.scrollHeight;
+  }
   function payload() {
     const mentions = thread?.kind === 'group' ? resolveMentions(input.value,members(),selected) : [];
     if (thread?.kind === 'group' && replying?.sender_id !== getMe()?.id && members().some(person => person.id === replying?.sender_id)) mentions.push(replying.sender_id);
@@ -71,6 +76,6 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
     context(value,canSend){thread=value;enabled=canSend;input.placeholder=value?.kind==='group'?t('Message {0} · @ to mention',value.title):t('Write a message…');update();},
     reply(message){if(!enabled)return;replying=message;update();save();input.focus();},
     sent(){input.value='';selected=[];replying=null;close();save();update();},
-    busy(value){busy=value;update();}
+    busy(value){busy=value;form.setAttribute('aria-busy',String(value));update();}
   };
 }

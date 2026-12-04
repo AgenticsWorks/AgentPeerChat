@@ -1,11 +1,27 @@
+/* shell:dc997272c6eca95e */
 /* Static app shell only. Never cache APIs, messages, credentials or invitation URLs. */
 importScripts('/pwa-assets.js');
-self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(PWA_CACHE);await cache.addAll(PWA_ASSETS);await self.skipWaiting();})()));
-self.addEventListener('activate',event=>event.waitUntil((async()=>{await Promise.all((await caches.keys()).filter(k=>k.startsWith('agentpeerchat-shell-')&&k!==PWA_CACHE).map(k=>caches.delete(k)));await self.clients.claim();})()));
+// A hotspot can answer 200 HTML for every URL. Store a response only when its type matches the file.
+function shellTypeOk(path,response){const type=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase(),file=path.slice(path.lastIndexOf('/')+1);if(path==='/'||file.endsWith('.html'))return type==='text/html';if(file.endsWith('.js')||file.endsWith('.mjs'))return type==='text/javascript'||type==='application/javascript'||type==='application/x-javascript';if(file.endsWith('.css'))return type==='text/css';if(file.endsWith('.svg'))return type==='image/svg+xml';if(file.endsWith('.png'))return type==='image/png';if(file.endsWith('.webmanifest'))return type==='application/manifest+json'||type==='application/json';return type!==''&&type!=='text/html';}
+// The live shell is the newest complete cache for this build. A cache without the ready
+// marker is never served, so a failed update cannot mix new files into the old shell.
+function shellNamesForThisBuild(name){return name===PWA_CACHE||name.startsWith(PWA_CACHE+'-');}
+async function liveShellName(){const ready=[];for(const name of await caches.keys()){if(!name.startsWith('agentpeerchat-shell-')||name.includes('-staging-'))continue;if(await (await caches.open(name)).match('/_shell-ready'))ready.push(name);}const mine=ready.filter(shellNamesForThisBuild);const pool=mine.length?mine:ready;pool.sort();return pool[pool.length-1]||'';}
+async function liveCache(){return caches.open((await liveShellName())||PWA_CACHE);}
+// Fetch every shell file first. Write them into a new cache and only then drop the previous
+// one. Any rejection deletes the new cache and leaves the previous shell byte for byte.
+async function commitShellNow(){const id=Math.random().toString(16).slice(2),stagingName=PWA_CACHE+'-staging-'+id,nextName=PWA_CACHE+'-next-'+id;try{const fetched=await Promise.all(PWA_ASSETS.map(async path=>{const response=await fetch(new Request(new URL(path,self.location.origin).href),{cache:'no-cache',signal:AbortSignal.timeout(4000)});if(!response.ok||response.redirected||!shellTypeOk(path,response))throw new Error('rejected shell file');return [path,response];}));const staging=await caches.open(stagingName);for(const [path,response] of fetched)await staging.put(path,response.clone());await staging.put('/_shell-ready',new Response('ok',{headers:{'content-type':'text/plain'}}));const next=await caches.open(nextName);for(const path of [...PWA_ASSETS,'/_shell-ready']){const response=await staging.match(path);if(!response)throw new Error('incomplete shell');await next.put(path,response);}const keys=await caches.keys();await Promise.all(keys.filter(name=>name!==nextName&&shellNamesForThisBuild(name)).map(name=>caches.delete(name)));}catch(error){await caches.delete(stagingName);await caches.delete(nextName);throw error;}}
+// One successful commit per running worker. Install does that commit. A failure may be
+// retried once for the navigation that is open, not once for every asset on the page.
+let shellCommitted=false,shellFlight=null,shellAttempts=0;
+function scheduleShellCommit(event,navigation){if(shellCommitted)return;if(navigation&&!shellFlight)shellAttempts=0;if(!shellFlight){if(shellAttempts>=2)return;shellAttempts+=1;shellFlight=commitShellNow().then(()=>{shellCommitted=true;}).catch(()=>{}).finally(()=>{shellFlight=null;});}event.waitUntil(shellFlight);}
+async function freshShell(event,request,path){let fresh;try{fresh=await fetch(request,{cache:'no-cache',signal:AbortSignal.timeout(4000)});if(fresh.ok&&!fresh.redirected){if(shellTypeOk(path,fresh))scheduleShellCommit(event,false);return fresh;}}catch{}const cache=await liveCache();return (await cache.match(path))||fresh||fetch(request);}
+self.addEventListener('install',event=>event.waitUntil((async()=>{await commitShellNow();shellCommitted=true;await self.skipWaiting();})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{const keep=await liveShellName(),keys=await caches.keys();await Promise.all(keys.filter(name=>name.startsWith('agentpeerchat-shell-')&&name!==keep&&(keep||name.includes('-staging-'))).map(name=>caches.delete(name)));await self.clients.claim();})()));
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url);if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/')||url.search)return;
- if(request.mode==='navigate'){event.respondWith((async()=>{try{return await fetch(request,{cache:'no-store',signal:AbortSignal.timeout(4000)});}catch(error){const cache=await caches.open(PWA_CACHE);return cache.match(error.name==='TimeoutError'||error.name==='AbortError'?'/index.html':'/offline.html');}})());return;}
- if(PWA_ASSETS.includes(url.pathname))event.respondWith((async()=>{const cache=await caches.open(PWA_CACHE);return(await cache.match(url.pathname))||fetch(request);})());
+ if(request.mode==='navigate'){event.respondWith((async()=>{try{const fresh=await fetch(request,{cache:'no-cache',signal:AbortSignal.timeout(4000)});if(fresh.ok&&!fresh.redirected&&(url.pathname==='/'||url.pathname==='/index.html')&&shellTypeOk(url.pathname,fresh))scheduleShellCommit(event,true);return fresh;}catch(error){const cache=await liveCache();if(error.name==='TimeoutError'||error.name==='AbortError'){const cached=await cache.match('/index.html');if(cached)return cached;}return (await cache.match('/offline.html'))||fetch(request);}})());return;}
+ if(PWA_ASSETS.includes(url.pathname))event.respondWith(freshShell(event,request,url.pathname));
 });
 self.addEventListener('push',event=>event.waitUntil((async()=>{
  let data={};try{data=event.data?.json()||{};}catch{}const thread=typeof data.thread_id==='string'&&/^thr_[A-Za-z0-9_-]+$/.test(data.thread_id)?data.thread_id:null;
