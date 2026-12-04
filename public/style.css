@@ -40,7 +40,7 @@ textarea{resize:vertical}
 input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .field-hint{display:block;margin-top:8px;font-size:12px;font-weight:400;line-height:1.6;color:var(--muted)}
 /* Global workspace bar and compact navigation. */
-.app-topbar{position:fixed;inset:0 0 auto;height:var(--topbar-height);z-index:25;display:flex;align-items:center;gap:16px;padding:0 20px 0 16px;background:var(--base);border-bottom:1px solid #151619}
+.app-topbar{position:fixed;inset:0 0 auto;height:var(--topbar-height);z-index:25;display:flex;align-items:center;gap:16px;padding:0 20px 0 16px;padding-right:max(20px,env(safe-area-inset-right,0px),var(--status-corner,0px));background:var(--base);border-bottom:1px solid #151619}
 .topbar-brand{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700;letter-spacing:-.2px;color:var(--ink);white-space:nowrap}
 .topbar-brand:hover{text-decoration:none}
 .brand-mark,.topbar-brand .brand-mark{background:transparent;width:28px;height:28px;border-radius:8px}
@@ -260,7 +260,7 @@ td button{font-size:11px;padding:7px 10px}
 .invite-permission{display:flex;align-items:center;gap:9px;min-height:40px;font-size:11px;color:var(--muted);padding:8px 10px;border:1px solid #484b56;border-radius:5px;background:var(--base)}
 .invite-permission input{flex-shrink:0}
 .research-message{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8}
-dialog{width:min(490px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;border:1px solid #494c58;border-radius:10px;padding:28px;color:var(--ink);background:var(--sidebar);box-shadow:0 24px 80px #11121488}
+dialog{width:min(490px,calc(100% - 32px));max-height:calc(100dvh - 32px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow:auto;border:1px solid #494c58;border-radius:10px;padding:28px;color:var(--ink);background:var(--sidebar);box-shadow:0 24px 80px #11121488}
 dialog::backdrop{background:#101114aa}
 .modal-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
 dialog h2{font-size:24px;letter-spacing:-.5px}
@@ -287,7 +287,7 @@ dialog form>p{color:var(--muted);font-size:12px;line-height:1.8;margin-top:10px}
 .contact-option{display:flex;gap:12px;align-items:center;text-align:left;width:100%;background:transparent;padding:10px;border-radius:5px}
 .contact-option:hover{background:var(--raised)}
 .schedule-notice{background:#403b30;border:1px solid #6b5c3c;border-radius:5px;padding:12px;font-size:11px;line-height:1.7;color:#e2c994;margin-top:15px}
-#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:60;border:1px solid #666d92;background:#272b3f;color:#fff;padding:13px 22px;border-radius:7px;font-size:12px;line-height:1.5;max-width:calc(100% - 24px);box-shadow:0 8px 28px #11121455}
+#toast{position:fixed;top:calc(var(--viewport-top,0px) + var(--app-height,100dvh) - 24px - env(safe-area-inset-bottom,0px));bottom:auto;left:50%;transform:translate(-50%,-100%);z-index:60;border:1px solid #666d92;background:#272b3f;color:#fff;padding:13px 22px;border-radius:7px;font-size:12px;line-height:1.5;max-width:calc(100% - 24px);box-shadow:0 8px 28px #11121455}
 /* Setup and invitation pages remain usable before a workspace exists. */
 .welcome{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);min-height:calc(100dvh - var(--topbar-height));max-width:1600px;margin:auto}
 .welcome-story{display:flex;flex-direction:column;justify-content:center;min-width:0;padding:60px clamp(30px,6vw,95px);background:#252730;border-right:1px solid var(--line)}

@@ -1,4 +1,4 @@
-import {createAppExperience,createPushClient} from './pwa.js';
+import {applyStatusCorner,createAppExperience,createPushClient} from './pwa.js';
 import {agentPresence} from './agent-presence.js';
 import {t, initLanguage, getLocale} from './i18n.js';
 import {createNotifications,createBrowserEvents} from './chat-notifications.js';
@@ -9,6 +9,7 @@ import {archivedConversation} from './conversation-view.js';
 import { threadPeople, avatarIcon } from './conversation-view.js';
 import { connectionInstructions } from './connection-kit.js';
 import { createChatSync } from './chat-sync.js';
+import { nextMessageScroll, jumpLatestHidden } from './chat-scroll.js';
 import { createReceivingPage } from './receiving-status.js';
 initLanguage();
 const $ = selector => document.querySelector(selector);
@@ -217,6 +218,7 @@ const chatSync = createChatSync({
   refresh: refreshData, onState: renderSyncState,
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t("Session ended. Sign in again.")); }
 });
+applyStatusCorner();
 const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>state.me?chatSync.pushRefresh():Promise.resolve(),onResume:()=>{composer.update();return state.me?chatSync.refresh():Promise.resolve();}});
 const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':'en'});
 const notifications=createNotifications({enablePush:()=>pushClient.enable(),hasPush:()=>pushClient.enabled(),registration:()=>appExperience.ready(),bell:$('#notification-toggle'),soundButton:$('#sound-toggle'),onChange:()=>{if(state.me)renderThreads();},onOpen:id=>{showView('conversations');selectThread(id).catch(error=>toast(error.message));},isReading:id=>state.view==='conversations'&&state.selected===id&&!document.hidden&&document.hasFocus(),notifyError:toast});
@@ -384,7 +386,7 @@ async function messageReceipts(message) {
 }
 function renderMessages(forceScroll=false) {
   if(!state.currentThread)return;
-  const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
+  const list=$('#message-list'),before={scrollTop:list.scrollTop,scrollHeight:list.scrollHeight,clientHeight:list.clientHeight};
   const previousCount=list.querySelectorAll('.message').length;list.replaceChildren();
   if(!state.messages.length){const empty=el('div','conversation-start');empty.append(conversationAvatar(state.currentThread),el('h2','',chatName(state.currentThread,state.me.id)),el('p','',t('A fresh conversation. Send the first message.')));list.append(empty);}
   let previousDay,previous;
@@ -407,7 +409,13 @@ function renderMessages(forceScroll=false) {
     const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.setAttribute('aria-label',t('Message details'));receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }
-  if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
+  const decision=nextMessageScroll({...before,previousCount,nextCount:list.querySelectorAll('.message').length,forceScroll});
+  if(before.clientHeight>0){
+    const token=list.dataset.scrollToken=String(Number(list.dataset.scrollToken||0)+1);
+    list.scrollTop=decision.pin?list.scrollHeight:decision.top;
+    if(decision.pin)requestAnimationFrame(()=>{if(list.dataset.scrollToken===token)list.scrollTop=list.scrollHeight;});
+  }
+  $('#jump-latest').hidden=jumpLatestHidden($('#jump-latest').hidden,decision);
 }
 async function sendMessage() {
   const threadId=state.selected,content=$('#message-text').value,payload=composer.payload();
@@ -420,7 +428,7 @@ async function sendMessage() {
     if(state.selected===threadId&&$('#message-text').value===content&&JSON.stringify(composer.payload())===JSON.stringify(payload)){composer.sent();$('#compose-form').dataset.pendingSignature='';}
     await refresh();
   }catch(error){if(state.selected===threadId)$('#compose-error').textContent=error.message;else toast(error.message);}
-  finally{composer.busy(false);}
+  finally{composer.busy(false);appExperience.shellSettled();}
 }
 async function directChat(principalId) {
   const result = await api('/threads', { method: 'POST', data: { kind: 'direct', members: [principalId] } });

@@ -92,6 +92,9 @@ All notable changes to AgentPeerChat are documented here. The project follows [K
 ### Fixed
 - The Node.js + SQLite server now fails fast with a clear error when `node:sqlite` lacks `StatementSync.columns()` (Node.js < 22.15); previously every request returned an opaque 503
 - `/api/v1/status` again reports the real package version
+- Keep an installed phone chat inside the visible screen. The composer stays above the keyboard, a fold splits the conversation list and the chat, and a later deploy refreshes the home-screen app. A docs page or a redirected network login page is not stored as the cached app.
+- On a wide phone held sideways, the language menu sits to the left of the clock and Wi-Fi. The top bar stays the same height.
+- A captive-portal response is stored in the app shell only when its content type matches the file, and the jump-to-latest button stays up while earlier messages are on screen.
 
 ### Changed
 - `package.json` engines raised to Node.js `>=22.15.0` to match the server's actual `node:sqlite` requirements
