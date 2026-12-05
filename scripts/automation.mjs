@@ -11,8 +11,8 @@ import {receiveNotifications} from './realtime-client.mjs';
 import {systemdAvailable,processStatus,startProcess,stopProcess,supervise} from './listener-process.mjs';
 import {dshStatus} from './dsh-onboarding.mjs';
 import {validateRuntimeResult} from './runtime-result.mjs';
-import {NativeRuntime} from './native-runtime.mjs';
-import {drainNative} from './native-mailbox.mjs';
+import {NativeRuntime,readState,writeState} from './native-runtime.mjs';
+import {drainNative,listNeedsInspection,readNeedsInspection,clearNeedsInspection,reconcileNeedsInspection} from './native-mailbox.mjs';
 import {forwardCheck,serveChecks} from './runtime-host.mjs';
 import {startDirect,clearDirectState} from './direct-delivery.mjs';
 
@@ -59,7 +59,7 @@ function flags(args){
   const result={positionals:[]};
   for(let i=0;i<args.length;i++){
     const key=args[i];
-    if(key==='--system')result.system=true;
+    if(['--system','--skip','--retry','--notice'].includes(key))result[key.slice(2)]=true;
     else if(['--every','--runner-file','--at','--runtime','--workspace','--thread','--session-socket','--manager'].includes(key)){if(!args[i+1]||args[i+1].startsWith('--'))throw new Error('Missing '+key+' value.');result[key.slice(2)]=args[++i];}
     else if(key.startsWith('--'))throw new Error('Unknown option '+key);
     else result.positionals.push(key);
@@ -149,6 +149,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
   }
   async function active(){if((await dshStatus(profile))?.scheduled_dispatch)return true;if(settings?.manager==='process')return (await processStatus(root)).active;if(!settings||process.platform!=='linux')return false;try{return systemctl(settings.system,'is-active',unit+'.timer')==='active';}catch{return false;}}
   if(command==='schedule')return locked(join(root,'outbox-lock.json'),async()=>{
+    if(f.skip||f.retry||f.notice)throw new Error('Use schedule send THREAD_ID TEXT --at ISO_DATE [--every 1h], list, cancel ID, or flush.');
     const items=await queue();
     if(action==='list')return {jobs:items,listener_configured:Boolean(settings),automatic_dispatch:await active()};
     if(action==='cancel'){const job=items.find(x=>x?.id===f.positionals[0]);if(!job)throw new Error('Unknown scheduled message.');job.cancelled=true;await privateWrite(queuePath,items);return {cancelled:true,id:job.id};}
@@ -171,7 +172,65 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     // Terminal states (disabled opt-out, cleared listener) stay authoritative;
     // only a crash-stale active attempt is rewritten as stopped.
     if(direct&&!streamActive&&!['stopped','disabled','cleared'].includes(direct.state)){direct.available=false;direct.state='stopped';direct.endpoint=null;}
-    return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent',last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length};
+    return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent',last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),needs_inspection:await listNeedsInspection(root,identity),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length};
+  }
+  if(action==='resolve'){
+    const messageId=f.positionals[0];
+    const extraFlags=['system','every','runner-file','at','runtime','workspace','thread','session-socket','manager'].some(k=>f[k]!==undefined);
+    if(extraFlags||f.positionals.length!==1||!/^msg_[A-Za-z0-9_]+$/.test(messageId||'')||Boolean(f.skip)===Boolean(f.retry)||f.notice&&f.retry)
+      throw new Error('Use listen resolve MESSAGE_ID --skip [--notice] or listen resolve MESSAGE_ID --retry.');
+    connectionEnv();
+    const api=(path,options={})=>requestJSON(identity.url.replace(/\/$/,'')+'/api/v1'+path,{token:identity.token,...options});
+    const actual=(await api('/me')).principal;
+    if(actual?.id!==identity.principal_id)throw new Error('Connection key does not match the saved profile identity.');
+    const parked=await readNeedsInspection(root,identity,messageId);
+    if(!parked)throw new Error('Message is not parked for inspection for this profile.');
+    const receiptPath=join(root,'receipts',messageId+'.json');
+    const receipt=(await readState(receiptPath))||{message_id:messageId,thread_id:parked.thread_id,url:identity.url,principal_id:identity.principal_id,phase:'needs_inspection'};
+    if(receipt.principal_id!==identity.principal_id||receipt.url!==identity.url||receipt.thread_id!==parked.thread_id)throw new Error('Saved result belongs to another connection.');
+    if(f.skip){
+      let noticeMessageId=null;
+      if(f.notice){
+        const details=await api('/messages/'+encodeURIComponent(messageId));
+        const original=details.message;
+        const sent=await api('/messages',{method:'POST',send:true,idempotencyKey:'native-skip-notice-'+messageId,body:{
+          thread_id:parked.thread_id,type:'text',
+          content:'Skipped after an interrupted native turn; this message was not processed.',
+          reply_to:messageId,
+          ...(original?.mentions?.length?{mentions:[original.sender_id]}:{})
+        }});
+        noticeMessageId=sent.message?.id||null;
+      }
+      const acked=await api('/messages/'+encodeURIComponent(messageId)+'/ack',{method:'POST'});
+      const updated={...receipt,phase:'acked',resolved_at:new Date().toISOString(),resolution:'skip'};
+      delete updated.turn_status;delete updated.reason;delete updated.detected_at;
+      await writeState(receiptPath,updated);
+      await clearNeedsInspection(root,messageId);
+      return {resolved:true,action:'skip',message_id:messageId,thread_id:parked.thread_id,acked_at:acked.acked_at,notice_sent:Boolean(noticeMessageId),...(noticeMessageId?{notice_message_id:noticeMessageId}:{})};
+    }
+    if(!settings)throw new Error('No listener installed for this profile.');
+    const installedRunner=settings.runner_file?await readJSON(settings.runner_file,null):null;
+    if(installedRunner?.mode!=='native')throw new Error('listen resolve --retry requires an installed native listener.');
+    const details=await api('/messages/'+encodeURIComponent(messageId));
+    const alreadyAcked=details.receipts?.find(r=>r.recipient_id===identity.principal_id&&r.acked_at);
+    if(alreadyAcked){
+      const updated={...receipt,phase:'acked',resolved_at:new Date().toISOString(),resolution:'already_acked'};
+      delete updated.turn_status;delete updated.reason;delete updated.detected_at;
+      await writeState(receiptPath,updated);
+      await clearNeedsInspection(root,messageId);
+      return {resolved:true,action:'retry',already_acked:true,message_id:messageId,thread_id:parked.thread_id,acked_at:alreadyAcked.acked_at};
+    }
+    const attempt=(Number.isInteger(receipt.attempt)&&receipt.attempt>0?receipt.attempt:0)+1;
+    const updated={...receipt,phase:'queued',attempt};
+    delete updated.turn_status;delete updated.reason;delete updated.detected_at;delete updated.native_turn_id;
+    await writeState(receiptPath,updated);
+    await clearNeedsInspection(root,messageId);
+    if(!nativeEngine){
+      const forwarded=await forwardCheck(root);
+      if(forwarded)return {resolved:true,action:'retry',message_id:messageId,thread_id:parked.thread_id,attempt,forwarded:true,awaiting_processing:true};
+    }
+    const run=await automation('listen',['run'],{cli,env,nativeEngine});
+    return {resolved:true,action:'retry',message_id:messageId,thread_id:parked.thread_id,attempt,run};
   }
   if(['start','stop','restart'].includes(action)){
     if(!settings||settings.manager!=='process')throw Error('Use these controls with an installed process listener.');
@@ -193,6 +252,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     });
   }
   if(action==='install')return locked(join(root,'lock.json'),async()=>{
+    if(f.skip||f.retry||f.notice)throw new Error('Use --skip, --retry, or --notice only with listen resolve.');
     const nativeOwner=await readJSON(join(profile+'.dsh-plugin','owner.json'),null);
     if(nativeOwner){
       if(!Number.isInteger(nativeOwner.pid)||nativeOwner.pid<=0)throw Error('Inspect the invalid DSH native channel owner file before installing another listener.');
@@ -277,7 +337,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
       finally{controller.abort();clearTimeout(retry);clearInterval(scheduled);await direct.close();await stopHost?.();await engine?.close();await receiptTask;process.removeListener('SIGTERM',stop);process.removeListener('SIGINT',stop);await privateWrite(realtimeStatePath,{...stream,connected:false});}
     });
   }
-  if(action!=='run')throw new Error('Use listen install --runtime codex|claude [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, foreground, or remove.');
+  if(action!=='run')throw new Error('Use listen install --runtime codex|claude [--workspace DIRECTORY] [--every 30m] [--manager auto|systemd|process] [--system], --runner-file FILE for other runtimes, status, run, resolve MESSAGE_ID --skip|--retry, foreground, or remove.');
   if(!settings)throw new Error('No listener installed for this profile.');
   // Scheduled delivery has its own lock. A model waiting on peer work must not
   // postpone a due send until the next mailbox fallback interval.
@@ -312,6 +372,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
       const runner=await readJSON(settings.runner_file,null);
       if(runner?.mode==='native'){
         if(pending){state.model_started=true;await privateWrite(statePath,state);const engine=nativeEngine||new NativeRuntime({runner,root,identity,env:connectionEnv()});try{Object.assign(state,await drainNative({identity,root,engine}));}finally{if(!nativeEngine)await engine.close();}}
+        else await reconcileNeedsInspection(root,identity,new Set());
         if(nextProbe)await privateWrite(probePath,nextProbe);
         state.success=true;if(state.model_started)await privateWrite(join(root,'last-model.json'),state);await privateWrite(statePath,state);return state;
       }

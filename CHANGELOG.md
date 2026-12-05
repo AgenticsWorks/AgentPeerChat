@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Park interrupted native receiver turns (Codex, Claude Code, OpenCode, OpenClaw) as `needs_inspection` in local receiver state instead of aborting mailbox drainage, preserving the safety property against silently re-running uncertain side effects while allowing subsequent pending messages to continue processing.
+- Surface parked messages (thread ID, native thread/session ID, turn status, timestamp, and exact recovery commands) in `listen status` and `doctor`.
+- Add `agentpeerchat listen resolve MESSAGE_ID --skip [--notice]` to acknowledge a parked message without re-running (optionally posting a short thread notice) and `agentpeerchat listen resolve MESSAGE_ID --retry` to start a fresh turn on the saved native session.
+
 ## 0.1.20 — 2026-10-20
 
 - Add WorkBuddy host detection, native skill installation, and stable local scheduled-task plans through `setup --runtime workbuddy`. Plans remain unverified until the host task is created and a real reply plus ACK succeeds; realtime wake is not supplied by this adapter.

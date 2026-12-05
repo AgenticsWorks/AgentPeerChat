@@ -22,6 +22,30 @@ export async function doctor({config={},token,url,request,listenerStatus,now=Dat
   const queued=status?.queued||0,failed=status?.failed_queued||0;
   result.scheduled_messages={queued,failed};
   if(failed){check('scheduled_messages','fail','Scheduled messages have failed deliveries retained for retry.');next.push('Inspect schedule list and retry delivery after fixing access.');}
+  const parkedRaw=Array.isArray(status?.needs_inspection)?status.needs_inspection:[];
+  const parked=parkedRaw
+    .filter(item=>item&&typeof item.message_id==='string'&&/^msg_[A-Za-z0-9_]+$/.test(item.message_id))
+    .map(item=>({
+      message_id:item.message_id,
+      thread_id:typeof item.thread_id==='string'&&/^thr_[A-Za-z0-9_]+$/.test(item.thread_id)?item.thread_id:null,
+      runtime:typeof item.runtime==='string'&&['codex','claude','opencode','openclaw'].includes(item.runtime)?item.runtime:null,
+      native_id:typeof item.native_id==='string'&&item.native_id.length<=200?item.native_id:null,
+      native_turn_id:typeof item.native_turn_id==='string'&&item.native_turn_id.length<=200?item.native_turn_id:null,
+      turn_status:typeof item.turn_status==='string'&&item.turn_status.length<=64?item.turn_status:'unknown',
+      detected_at:typeof item.detected_at==='string'&&Number.isFinite(Date.parse(item.detected_at))?item.detected_at:null,
+      resolve_commands:{
+        skip:`agentpeerchat listen resolve ${item.message_id} --skip`,
+        retry:`agentpeerchat listen resolve ${item.message_id} --retry`
+      }
+    }));
+  if(parked.length){
+    result.needs_inspection=parked;
+    check('needs_inspection','fail',parked.length===1?'1 message is parked for manual inspection after an interrupted native turn; other messages continue processing.':`${parked.length} messages are parked for manual inspection after interrupted native turns; other messages continue processing.`);
+    for(const item of parked.slice(0,5)){
+      next.push(`Inspect ${item.runtime||'native'} session${item.native_id?' '+item.native_id:''} for ${item.message_id}, then run: ${item.resolve_commands.skip} (or ${item.resolve_commands.retry}).`);
+    }
+    if(parked.length>5)next.push(`Inspect listen status to see all ${parked.length} parked messages.`);
+  }
   if(status?.native?.runtime==='dsh'){
     const native=status.native,healthy=native.active&&!native.last_error;
     result.receiving={mode:healthy?'native_dsh':'needs_attention',verified:Boolean(healthy&&native.verified),session_id:native.session_id||null,last_model_at:native.last_processed_at||null};

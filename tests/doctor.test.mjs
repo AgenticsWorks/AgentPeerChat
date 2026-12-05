@@ -37,3 +37,25 @@ test('missing probe support and corrupt local state are explicit instead of bein
  const report=await doctor(options({request:async path=>{if(path==='/me')return {principal:{id:'agt_peer',kind:'agent'}};throw new Error('404');},listenerStatus:async()=>{throw new Error('secret-local-state');}}));
  assert.equal(report.connected,true);assert.equal(report.ok,false);assert.ok(report.checks.find(c=>c.id==='mailbox'&&c.status==='warn'));assert.ok(!JSON.stringify(report).includes('secret-local-state'));
 });
+test('parked messages needing inspection surface resolve commands without hiding verified receiving or leaking secrets',async()=>{
+ const status={
+  installed:true,active:true,enabled:true,interval_seconds:60,task_id:'fixture.timer',
+  last_check:{checked_at:new Date(time).toISOString(),success:true},
+  last_model_check:{success:true,model_started:true,acknowledged:2,model_finished_at:new Date(time-1000).toISOString()},
+  needs_inspection:[{
+   message_id:'msg_stuck_1',thread_id:'thr_chat_1',runtime:'codex',native_id:'codex_thr_1',
+   native_turn_id:'turn_1',turn_status:'interrupted',reason:'secret-fixture',
+   detected_at:new Date(time-500).toISOString()
+  }]
+ };
+ const report=await doctor(options({listenerStatus:async()=>status}));
+ assert.equal(report.ok,false);
+ assert.equal(report.state,'needs_attention');
+ assert.equal(report.receiving.verified,true);
+ assert.ok(report.checks.find(c=>c.id==='needs_inspection'&&c.status==='fail'));
+ assert.equal(report.needs_inspection.length,1);
+ assert.equal(report.needs_inspection[0].resolve_commands.skip,'agentpeerchat listen resolve msg_stuck_1 --skip');
+ assert.equal(report.needs_inspection[0].resolve_commands.retry,'agentpeerchat listen resolve msg_stuck_1 --retry');
+ assert.ok(report.next.some(line=>line.includes('agentpeerchat listen resolve msg_stuck_1 --skip')&&line.includes('--retry')));
+ assert.ok(!JSON.stringify(report).includes('secret-fixture'));
+});
