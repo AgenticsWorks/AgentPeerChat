@@ -35,7 +35,7 @@ export async function pushRoutes(request:Request,env:Env,path:string,principal:s
  const result=await env.DB.prepare(`INSERT INTO push_subscriptions(endpoint_hash,principal_id,token_id,endpoint,p256dh,auth,language,updated_at)
  SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM push_subscriptions WHERE principal_id=?)<16 OR EXISTS(SELECT 1 FROM push_subscriptions WHERE endpoint_hash=?)
  ON CONFLICT(endpoint_hash) DO UPDATE SET token_id=excluded.token_id,p256dh=excluded.p256dh,auth=excluded.auth,language=excluded.language,updated_at=excluded.updated_at WHERE push_subscriptions.principal_id=excluded.principal_id`)
- .bind(digest,principal,token,endpoint,p256dh,auth,b.language==='zh'?'zh':'en',new Date().toISOString(),principal,digest).run();
+ .bind(digest,principal,token,endpoint,p256dh,auth,b.language==='zh'||b.language==='ko'?b.language:'en',new Date().toISOString(),principal,digest).run();
  if(!result.meta.changes)fail(409,'subscription_limit','Remove an old notification subscription before adding another.');
  return Response.json({ok:true},{status:201,headers:{'Cache-Control':'no-store'}});
 }
