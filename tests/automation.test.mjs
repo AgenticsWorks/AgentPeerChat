@@ -101,13 +101,16 @@ test('listener proof cannot follow a replaced identity or instance at the same p
   const context={cli:resolve('cli/agentpeerchat.mjs'),env:{...process.env,AGENTPEERCHAT_CONFIG:profile}};
   const proof={url:identity.url,principal_id:identity.principal_id,success:true,acknowledged:1};
   for(const file of ['status.json','last-model.json'])await writeFile(join(state,file),JSON.stringify(proof));
+  await mkdir(join(state,'needs-inspection'),{recursive:true});
+  await writeFile(join(state,'needs-inspection','msg_parked_1.json'),JSON.stringify({message_id:'msg_parked_1',thread_id:'thr_1',url:identity.url,principal_id:identity.principal_id,runtime:'codex',native_id:'codex_1',turn_status:'interrupted',detected_at:'2026-10-15T12:00:00.000Z'}));
   assert.equal((await automation('listen',['status'],context)).last_model_check.acknowledged,1);
+  assert.equal((await automation('listen',['status'],context)).needs_inspection.length,1);
   await writeFile(profile,JSON.stringify({...identity,principal_id:'agt_replaced'}));
-  let status=await automation('listen',['status'],context);assert.equal(status.last_model_check,null);assert.equal(status.last_check,null);
+  let status=await automation('listen',['status'],context);assert.equal(status.last_model_check,null);assert.equal(status.last_check,null);assert.deepEqual(status.needs_inspection,[]);
   await writeFile(profile,JSON.stringify({...identity,url:'http://127.0.0.1:4000'}));
-  status=await automation('listen',['status'],context);assert.equal(status.last_model_check,null);assert.equal(status.last_check,null);
+  status=await automation('listen',['status'],context);assert.equal(status.last_model_check,null);assert.equal(status.last_check,null);assert.deepEqual(status.needs_inspection,[]);
   await writeFile(profile,JSON.stringify({...identity,token:'rotated-key'}));
-  assert.equal((await automation('listen',['status'],context)).last_model_check.acknowledged,1);
+  status=await automation('listen',['status'],context);assert.equal(status.last_model_check.acknowledged,1);assert.equal(status.needs_inspection.length,1);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 

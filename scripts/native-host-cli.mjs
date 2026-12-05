@@ -1,7 +1,7 @@
 // Headless native hosts retain their own sessions; mailbox state stays separate.
-import {spawn} from 'node:child_process';import {mkdir,writeFile,rm} from 'node:fs/promises';import {join} from 'node:path';import {randomUUID} from 'node:crypto';
+import {spawn} from 'node:child_process';import {mkdir,writeFile,rm} from 'node:fs/promises';import {join} from 'node:path';import {randomUUID} from 'node:crypto';import {inspectionError} from './native-runtime.mjs';
 export async function hostCliTurn({runner,root,prompt,binding,save,checkpoint,env,signal}){
- const host=runner.result_protocol;if(checkpoint?.phase==='running')throw Error('Native acceptance was interrupted; inspect this session before retrying side effects.');
+ const host=runner.result_protocol;if(checkpoint?.phase==='running')throw inspectionError('Native acceptance was interrupted; inspect this session before retrying side effects.',{runtime:host,native_id:checkpoint.native_id||binding?.native_id||null,native_turn_id:null,turn_status:'interrupted'});
  let inputFile,argv;if(host==='opencode')argv=['run','--dir',runner.cwd,'--format','json',...(binding?.native_id?['--session',binding.native_id]:[])];
  else{binding??={native_id:randomUUID(),runtime:host};await save(binding);await mkdir(join(root,'inputs'),{recursive:true,mode:0o700});inputFile=join(root,'inputs',randomUUID()+'.txt');await writeFile(inputFile,prompt,{mode:0o600});argv=['agent','--local','--json','--session-id',binding.native_id,'--message-file',inputFile,...(runner.agent_id?['--agent',runner.agent_id]:[]),'--timeout',String(runner.timeout_seconds)];}
  if(checkpoint?.save)await checkpoint.save({phase:'running',native_id:binding?.native_id});

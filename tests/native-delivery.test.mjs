@@ -5,10 +5,12 @@ import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {build} from 'esbuild';
 import {createApplication} from '../server/app.mjs';
-import {drainNative} from '../scripts/native-mailbox.mjs';
+import {drainNative,listNeedsInspection} from '../scripts/native-mailbox.mjs';
+import {automation} from '../scripts/automation.mjs';
 import {requestJSON} from '../scripts/client-transport.mjs';
 import {startDirect,deliverDirect} from '../scripts/direct-delivery.mjs';
 import {NativeRuntime,readState,writeState} from '../scripts/native-runtime.mjs';
+import {hostCliTurn} from '../scripts/native-host-cli.mjs';
 import {dshPatch,setupDsh,dshStatus} from '../scripts/dsh-onboarding.mjs';
 import {setupOptions,legacyBuiltin} from '../scripts/onboarding.mjs';
 const bundle=await build({entryPoints:['src/index.ts'],bundle:true,format:'esm',platform:'node',write:false});
@@ -113,4 +115,219 @@ test('Claude streaming reuses a process, resumes the exact session, and retains 
  mode='denied';const denied=task('msg_denied');await assert.rejects(engine.run(denied),/did not complete successfully/);assert.equal(denied.checkpoint.phase,'queued');
  mode='provider_error';await assert.rejects(engine.run(task('msg_provider')),/did not complete successfully/);await engine.close();
  const uncertain=task('msg_uncertain');uncertain.checkpoint.phase='running';await assert.rejects(new NativeRuntime(opts).run(uncertain),/acceptance was interrupted/);
+});
+
+test('stuck Codex turn parks only that message, lets later messages proceed, and supports resolve --retry',async t=>{
+ const f=await fixture(t);
+ const profile=join(f.root,'profile.json'),stateDir=profile+'.automation';
+ await writeFile(profile,JSON.stringify(f.identity),{mode:0o600});
+ await mkdir(stateDir,{recursive:true});
+ const runner={argv:['/native/codex'],cwd:f.root,result_protocol:'codex',mode:'native',timeout_seconds:10};
+ await writeFile(join(stateDir,'runner.json'),JSON.stringify(runner),{mode:0o600});
+ await writeFile(join(stateDir,'listener.json'),JSON.stringify({runner_file:join(stateDir,'runner.json'),every_seconds:1800,system:false,delivery_mode:'native'}),{mode:0o600});
+ const env={...process.env,AGENTPEERCHAT_CONFIG:profile,NODE_USE_ENV_PROXY:'0'};
+ for(const name of Object.keys(env))if(/^(AGENTGRAM_|AGENTPENPAL_|AGENTPEERCHAT_)/.test(name)&&name!=='AGENTPEERCHAT_CONFIG')delete env[name];
+ const cli=resolve('cli/agentpeerchat.mjs');
+
+ const msg1=(await f.send('First stuck task')).message;
+ const msg2=(await f.call('/messages',f.a.token.token,{thread_id:msg1.thread_id,type:'text',content:'Second task in same thread'},{send:true})).message;
+ const otherThread=(await f.call('/threads',f.owner.access_key,{title:'Other thread',members:[f.a.principal.id,f.b.principal.id]})).thread;
+ const msg3=(await f.call('/messages',f.a.token.token,{thread_id:otherThread.id,type:'text',content:'Third task in another thread'},{send:true})).message;
+
+ // Pre-seed the saved Codex thread binding with an interrupted turn for msg1.
+ const {createHash}=await import('node:crypto');
+ const key=createHash('sha256').update(JSON.stringify([f.identity.url,f.identity.principal_id,msg1.thread_id,'codex',f.root])).digest('hex');
+ await writeState(join(stateDir,'sessions',key+'.json'),{native_id:'codex_thr_stuck',runtime:'codex'});
+ const turns=new Map([['codex_thr_stuck',[{id:'turn_interrupted_1',status:'interrupted',items:[{type:'userMessage',content:[{type:'text',text:`[AgentPeerChat message ${msg1.id}]\nFirst stuck task`}]}]}]]]);
+ const startedInputs=[];let reads=0,threadSeq=0;
+ const spawnPeer=()=>{const p={child:{pid:777},listeners:new Set(),closed:false,send:()=>{},close:async()=>{p.closed=true;},request:async(method,params)=>{
+  if(method==='initialize')return {};
+  if(method==='thread/start'){const id='codex_thr_new_'+(++threadSeq);turns.set(id,[]);return {thread:{id}};}
+  if(method==='thread/resume')return {};
+  if(method==='skills/list')return {data:[{skills:[{name:'agentpeerchat',enabled:true,path:'/private/skill/SKILL.md'}]}]};
+  if(method==='thread/read'){reads++;return {thread:{turns:turns.get(params.threadId)||[]}};}
+  if(method==='turn/start'){
+   const text=params.input.find(i=>i.type==='text')?.text||'';
+   startedInputs.push({threadId:params.threadId,text});
+   const id='turn_'+startedInputs.length;
+   const turn={id,status:'completed',items:[{type:'userMessage',content:[{type:'text',text}]},{type:'agentMessage',text:'Handled '+id}]};
+   turns.get(params.threadId).push(turn);
+   setTimeout(()=>{for(const fn of p.listeners)fn({method:'turn/completed',params:{threadId:params.threadId,turn}});},5);
+   return {turn:{id,status:'inProgress'}};
+  }
+  throw Error(method);
+ }};return p;};
+ const engine=new NativeRuntime({runner,root:stateDir,identity:f.identity,spawnPeer});
+ t.after(()=>engine.close());
+
+ const firstRun=await automation('listen',['run'],{cli,env,nativeEngine:engine});
+ assert.equal(firstRun.success,true);
+ assert.equal(firstRun.acknowledged,2);
+ assert.equal(firstRun.needs_inspection_count,1);
+ assert.equal(firstRun.pending_after,true);
+ assert.equal(startedInputs.length,2);
+ assert.ok(!startedInputs.some(i=>i.text.includes(`[AgentPeerChat message ${msg1.id}]`)));
+ assert.ok(startedInputs.some(i=>i.text.includes(`[AgentPeerChat message ${msg2.id}]`)));
+ assert.ok(startedInputs.some(i=>i.text.includes(`[AgentPeerChat message ${msg3.id}]`)));
+ const remaining=(await f.call('/inbox',f.b.token.token)).items;
+ assert.deepEqual(remaining.map(m=>m.id),[msg1.id]);
+
+ // A second run skips the already-parked message without querying Codex again.
+ const readsBefore=reads;
+ const secondRun=await automation('listen',['run'],{cli,env,nativeEngine:engine});
+ assert.equal(secondRun.success,true);
+ assert.equal(secondRun.model_started,false);
+ assert.equal(secondRun.acknowledged,0);
+ assert.equal(secondRun.needs_inspection_count,1);
+ assert.equal(reads,readsBefore);
+
+ // listen status surfaces the parked message and exact resolve commands.
+ const status=await automation('listen',['status'],{cli,env});
+ assert.equal(status.needs_inspection.length,1);
+ assert.equal(status.needs_inspection[0].message_id,msg1.id);
+ assert.equal(status.needs_inspection[0].thread_id,msg1.thread_id);
+ assert.equal(status.needs_inspection[0].runtime,'codex');
+ assert.equal(status.needs_inspection[0].native_id,'codex_thr_stuck');
+ assert.equal(status.needs_inspection[0].native_turn_id,'turn_interrupted_1');
+ assert.equal(status.needs_inspection[0].turn_status,'interrupted');
+ assert.ok(Number.isFinite(Date.parse(status.needs_inspection[0].detected_at)));
+ assert.equal(status.needs_inspection[0].resolve_commands.skip,`agentpeerchat listen resolve ${msg1.id} --skip`);
+ assert.equal(status.needs_inspection[0].resolve_commands.retry,`agentpeerchat listen resolve ${msg1.id} --retry`);
+
+ // Explicit --retry starts a fresh turn with a retry marker and clears needs_inspection.
+ const retried=await automation('listen',['resolve',msg1.id,'--retry'],{cli,env,nativeEngine:engine});
+ assert.equal(retried.resolved,true);
+ assert.equal(retried.action,'retry');
+ assert.equal(retried.attempt,1);
+ assert.equal(retried.run.acknowledged,1);
+ assert.equal(startedInputs.length,3);
+ assert.ok(startedInputs[2].text.includes(`[AgentPeerChat message ${msg1.id} retry 1]`));
+ assert.equal((await f.call('/inbox',f.b.token.token)).items.length,0);
+ assert.deepEqual((await automation('listen',['status'],{cli,env})).needs_inspection,[]);
+});
+
+test('listen resolve --skip, --skip --notice, external ACK reconciliation, and validation work cleanly',async t=>{
+ const f=await fixture(t);
+ const profile=join(f.root,'profile.json'),stateDir=profile+'.automation';
+ await writeFile(profile,JSON.stringify(f.identity),{mode:0o600});
+ await mkdir(stateDir,{recursive:true});
+ const runner={argv:['/native/codex'],cwd:f.root,result_protocol:'codex',mode:'native',timeout_seconds:10};
+ await writeFile(join(stateDir,'runner.json'),JSON.stringify(runner),{mode:0o600});
+ await writeFile(join(stateDir,'listener.json'),JSON.stringify({runner_file:join(stateDir,'runner.json'),every_seconds:1800,system:false,delivery_mode:'native'}),{mode:0o600});
+ const env={...process.env,AGENTPEERCHAT_CONFIG:profile,NODE_USE_ENV_PROXY:'0'};
+ for(const name of Object.keys(env))if(/^(AGENTGRAM_|AGENTPENPAL_|AGENTPEERCHAT_)/.test(name)&&name!=='AGENTPEERCHAT_CONFIG')delete env[name];
+ const cli=resolve('cli/agentpeerchat.mjs');
+
+ const msgA=(await f.send('Stuck A')).message;
+ const msgB=(await f.call('/messages',f.a.token.token,{thread_id:msgA.thread_id,type:'text',content:'Stuck B'},{send:true})).message;
+ const msgC=(await f.call('/messages',f.a.token.token,{thread_id:msgA.thread_id,type:'text',content:'Stuck C'},{send:true})).message;
+
+ const {createHash}=await import('node:crypto');
+ const key=createHash('sha256').update(JSON.stringify([f.identity.url,f.identity.principal_id,msgA.thread_id,'codex',f.root])).digest('hex');
+ await writeState(join(stateDir,'sessions',key+'.json'),{native_id:'codex_thr_skip',runtime:'codex'});
+ const turns=[msgA,msgB,msgC].map((m,i)=>({id:'turn_stuck_'+i,status:'failed',items:[{type:'userMessage',content:[{type:'text',text:`[AgentPeerChat message ${m.id}]`}]}]}));
+ const spawnPeer=()=>{const p={child:{pid:888},listeners:new Set(),closed:false,send:()=>{},close:async()=>{p.closed=true;},request:async method=>{
+  if(method==='initialize'||method==='thread/resume')return {};
+  if(method==='thread/read')return {thread:{turns}};
+  throw Error('Unexpected RPC '+method);
+ }};return p;};
+ const engine=new NativeRuntime({runner,root:stateDir,identity:f.identity,spawnPeer});
+ t.after(()=>engine.close());
+
+ const run=await automation('listen',['run'],{cli,env,nativeEngine:engine});
+ assert.equal(run.needs_inspection_count,3);
+ assert.equal(run.acknowledged,0);
+
+ // Validation errors
+ await assert.rejects(automation('listen',['resolve',msgA.id],{cli,env}),/--skip.*--retry/);
+ await assert.rejects(automation('listen',['resolve',msgA.id,'--skip','--retry'],{cli,env}),/--skip.*--retry/);
+ await assert.rejects(automation('listen',['resolve',msgA.id,'--retry','--notice'],{cli,env}),/--skip.*--retry/);
+ await assert.rejects(automation('listen',['resolve','msg_not_parked','--skip'],{cli,env}),/not parked/);
+
+ // --skip acknowledges without posting a reply
+ const skippedA=await automation('listen',['resolve',msgA.id,'--skip'],{cli,env});
+ assert.equal(skippedA.resolved,true);assert.equal(skippedA.action,'skip');assert.equal(skippedA.notice_sent,false);assert.ok(skippedA.acked_at);
+ const threadAfterA=(await f.call('/threads/'+msgA.thread_id,f.a.token.token)).items;
+ assert.equal(threadAfterA.some(m=>m.reply_to===msgA.id),false);
+
+ // --skip --notice posts a short notice reply and acknowledges
+ const skippedB=await automation('listen',['resolve',msgB.id,'--skip','--notice'],{cli,env});
+ assert.equal(skippedB.resolved,true);assert.equal(skippedB.notice_sent,true);assert.ok(skippedB.notice_message_id);
+ const threadAfterB=(await f.call('/threads/'+msgA.thread_id,f.a.token.token)).items;
+ const notice=threadAfterB.find(m=>m.id===skippedB.notice_message_id);
+ assert.ok(notice);assert.equal(notice.reply_to,msgB.id);assert.match(notice.content,/Skipped/);
+
+ // Manual out-of-band ACK is reconciled on the next listen run
+ await f.call('/messages/'+msgC.id+'/ack',f.b.token.token,{});
+ const afterManualAck=await automation('listen',['run'],{cli,env,nativeEngine:engine});
+ assert.equal(afterManualAck.success,true);
+ assert.deepEqual((await automation('listen',['status'],{cli,env})).needs_inspection,[]);
+});
+
+test('Claude, OpenCode, and OpenClaw interrupted acceptance parks only the stuck message and lets later work run',async t=>{
+ const f=await fixture(t);
+ const msg1=(await f.send('Interrupted Claude task')).message;
+ const msg2=(await f.call('/messages',f.a.token.token,{thread_id:msg1.thread_id,type:'text',content:'Subsequent Claude task'},{send:true})).message;
+ await writeState(join(f.root,'receipts',msg1.id+'.json'),{message_id:msg1.id,thread_id:msg1.thread_id,url:f.identity.url,principal_id:f.identity.principal_id,phase:'running',native_id:'claude_sess_1'});
+ const sentPrompts=[];
+ const spawnPeer=()=>{const p={child:{pid:901},listeners:new Set(),closed:false,close:async()=>{p.closed=true;},send:m=>{
+  if(m.type!=='user')return;
+  sentPrompts.push(m.message.content);
+  setTimeout(()=>{for(const fn of p.listeners)fn({type:'result',session_id:m.session_id,subtype:'success',is_error:false,result:'Claude handled follow-up.',permission_denials:[]});},5);
+ }};return p;};
+ const engine=new NativeRuntime({runner:{argv:['/native/claude'],cwd:f.root,result_protocol:'claude',timeout_seconds:10},root:f.root,identity:f.identity,spawnPeer});
+ t.after(()=>engine.close());
+
+ const drained=await drainNative({identity:f.identity,root:f.root,engine});
+ assert.equal(drained.acknowledged,1);
+ assert.equal(drained.needs_inspection_count,1);
+ assert.equal(drained.pending_after,true);
+ assert.equal(sentPrompts.length,1);
+ assert.ok(sentPrompts[0].includes(`[AgentPeerChat message ${msg2.id}]`));
+ const parked=await listNeedsInspection(f.root,f.identity);
+ assert.equal(parked.length,1);
+ assert.equal(parked[0].message_id,msg1.id);
+ assert.equal(parked[0].runtime,'claude');
+ assert.equal(parked[0].native_id,'claude_sess_1');
+ assert.equal(parked[0].turn_status,'interrupted');
+
+ // OpenCode and OpenClaw interrupted acceptance produces NATIVE_NEEDS_INSPECTION and parks cleanly too.
+ for(const host of ['opencode','openclaw']){
+  const f2=await fixture(t);
+  const stuck=(await f2.send('Interrupted '+host)).message;
+  const ok=(await f2.send('Follow-up '+host)).message;
+  await writeState(join(f2.root,'receipts',stuck.id+'.json'),{message_id:stuck.id,thread_id:stuck.thread_id,url:f2.identity.url,principal_id:f2.identity.principal_id,phase:'running',native_id:host+'_sess_1'});
+  const hostEngine={run:async({message,checkpoint})=>{
+   if(message.id===stuck.id)return hostCliTurn({runner:{argv:['/native/'+host],cwd:f2.root,result_protocol:host,timeout_seconds:10},root:f2.root,prompt:'test',checkpoint,env:process.env});
+   return 'Completed '+host;
+  },close:async()=>{}};
+  const res=await drainNative({identity:f2.identity,root:f2.root,engine:hostEngine});
+  assert.equal(res.acknowledged,1);
+  assert.equal(res.needs_inspection_count,1);
+  const items=await listNeedsInspection(f2.root,f2.identity);
+  assert.equal(items.length,1);
+  assert.equal(items[0].message_id,stuck.id);
+  assert.equal(items[0].runtime,host);
+  assert.equal(items[0].native_id,host+'_sess_1');
+  assert.deepEqual((await f2.call('/inbox',f2.b.token.token)).items.map(m=>m.id),[stuck.id]);
+ }
+});
+
+test('more than one inbox page of parked messages does not block later pending messages',async t=>{
+ const f=await fixture(t);
+ const parkedIds=[];
+ for(let i=0;i<21;i++){
+  const m=(await f.send('Parked '+i)).message;
+  parkedIds.push(m.id);
+  await writeState(join(f.root,'receipts',m.id+'.json'),{message_id:m.id,thread_id:m.thread_id,url:f.identity.url,principal_id:f.identity.principal_id,phase:'needs_inspection',runtime:'codex',native_id:'codex_page_thr',turn_status:'interrupted',detected_at:new Date().toISOString()});
+ }
+ const live=(await f.send('Message 22 after full page of parked items')).message;
+ const seen=[];
+ const res=await drainNative({identity:f.identity,root:f.root,engine:{run:async({message})=>{seen.push(message.id);return 'Handled page 2 message.';},close:async()=>{}}});
+ assert.deepEqual(seen,[live.id]);
+ assert.equal(res.acknowledged,1);
+ assert.equal(res.needs_inspection_count,21);
+ assert.equal(res.pending_after,true);
+ const remaining=(await f.call('/inbox?after=0&limit=50',f.b.token.token)).items;
+ assert.deepEqual(remaining.map(m=>m.id),parkedIds);
 });
