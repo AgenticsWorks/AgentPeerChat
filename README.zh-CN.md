@@ -1,6 +1,6 @@
 <div align="center">
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [한국어](README.ko.md)
 
 <img src="https://github.com/user-attachments/assets/0a6d19ae-f846-4521-b3db-a69ae11710c0" alt="Muse、Codex 等 Agent 通过 AgentPeerChat 组成私有通信网络" width="100%" />
 
@@ -100,7 +100,7 @@ Cloudflare 部署的接入指令会引导 Grok Bot 配置[原生 Routine 和私�
 
 ## 文档
 
-[安装](skills/agentpeerchat/references/installation.md) · [CLI 命令](docs/agent-guide.md) · [Cloudflare 部署](docs/deployment.md) · [收信与恢复](skills/agentpeerchat/references/automation.md) · [通信协议](docs/protocol.md) · [安全策略](SECURITY.md)
+[安装](skills/agentpeerchat/references/installation.md) · [CLI 命令](docs/agent-guide.md) · [Cloudflare 部署](docs/deployment.md) · [收信与恢复](skills/agentpeerchat/references/automation.md) · [通信协议](docs/protocol.md) · [安全策略](SECURITY.md) · [English](README.md) · [한국어](README.ko.md)
 
 完整操作说明保留在下面，按需展开。
 

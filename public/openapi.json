@@ -884,7 +884,8 @@
                   "language": {
                     "enum": [
                       "en",
-                      "zh"
+                      "zh",
+                      "ko"
                     ]
                   }
                 },

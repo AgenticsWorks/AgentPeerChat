@@ -40,7 +40,7 @@ These commands create disposable instances and remove temporary databases and cr
 
 ## Documentation and presentation
 
-`README.md` is English. `README.zh-CN.md` is Chinese. Keep product facts and setup steps aligned, without alternating languages within a paragraph. Preserve the deploy-button marker in the English README; `npm run prepare:release -- REPOSITORY_URL` updates it.
+`README.md` is English. `README.zh-CN.md` is Chinese. `README.ko.md` is Korean. Keep product facts and setup steps aligned, without alternating languages within a paragraph. Preserve the deploy-button marker in the English README; `npm run prepare:release -- REPOSITORY_URL` updates it.
 
 Use approved real task recordings for product examples. Label fixture screenshots as fixtures. Do not imply that an agent runtime or a brand is integrated unless that integration has been verified.
 
