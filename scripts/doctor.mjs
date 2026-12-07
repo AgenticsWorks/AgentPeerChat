@@ -1,4 +1,5 @@
 // Read-only diagnostics: never send, acknowledge, register, or install a task.
+import {DEFAULT_SESSION_MAX_TOKENS} from './native-runtime.mjs';
 export async function doctor({config={},token,url,request,listenerStatus,now=Date.now()}) {
   const checks=[],next=[];
   const result={ok:false,connected:false,state:'not_connected',checks,next};
@@ -50,6 +51,27 @@ export async function doctor({config={},token,url,request,listenerStatus,now=Dat
     else if(stale){check('receiving','fail','The listener has not reported a recent check.');next.push('Inspect the existing process manager or service on the Agent host.');}
     else if(failedCheck){check('receiving','fail','The latest receiving check failed; messages remain pending.');next.push('Inspect runtime access and permissions, then retry the existing listener.');}
     else check('receiving',verified?'pass':'warn',running?'A model turn is currently checking the mailbox.':verified?(session?'The bound session has acknowledged work after a wake.':'The active listener has processed and acknowledged a received message.'):(session?'Session wake is configured; successful processing has not yet been observed.':'The listener is active, but successful message processing has not been verified.'));
+  }
+  const sessions=status?.sessions;
+  if(sessions&&Array.isArray(sessions.bindings)){
+    const cap=Number.isSafeInteger(sessions.session_max_tokens)&&sessions.session_max_tokens>=0?sessions.session_max_tokens:DEFAULT_SESSION_MAX_TOKENS;
+    const scope=sessions.session_scope==='message'?'message':'thread';
+    const safeBindings=sessions.bindings.filter(b=>b&&typeof b==='object').map(b=>({
+      key:typeof b.key==='string'?b.key:null,
+      runtime:typeof b.runtime==='string'?b.runtime:null,
+      thread_id:typeof b.thread_id==='string'&&/^thr_[A-Za-z0-9_]+$/.test(b.thread_id)?b.thread_id:null,
+      last_input_tokens:typeof b.last_input_tokens==='number'&&Number.isFinite(b.last_input_tokens)&&b.last_input_tokens>=0?Math.trunc(b.last_input_tokens):null,
+      rotations:Number.isSafeInteger(b.rotations)&&b.rotations>=0?b.rotations:0
+    }));
+    result.sessions={session_max_tokens:cap,session_scope:scope,bindings:safeBindings};
+    const warnThreshold=Math.floor(DEFAULT_SESSION_MAX_TOKENS*0.8);
+    if(cap===0&&scope!=='message'){
+      const oversized=safeBindings.filter(b=>b.last_input_tokens!==null&&b.last_input_tokens>warnThreshold);
+      if(oversized.length){
+        check('session_cap','warn',oversized.length===1?`1 native session binding exceeds 80% of the default ${DEFAULT_SESSION_MAX_TOKENS}-token cap (${oversized[0].last_input_tokens} tokens) while rotation is disabled.`:`${oversized.length} native session bindings exceed 80% of the default ${DEFAULT_SESSION_MAX_TOKENS}-token cap while rotation is disabled.`);
+        next.push(`Re-enable session rotation in runner.json (set session_max_tokens, default ${DEFAULT_SESSION_MAX_TOKENS}, or session_scope: "message") to cap per-turn context growth.`);
+      }
+    }
   }
   if(checks.some(c=>c.status==='fail'))result.state='needs_attention';
   else if(result.receiving?.verified)result.state='receiving_verified';

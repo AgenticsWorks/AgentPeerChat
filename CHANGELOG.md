@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-out native session rotation (`session_max_tokens`, default `200000`, `0` disables; `session_scope`: `'thread'` default or `'message'`) in `runner.json` / `listen install --runner-file` to bound per-turn context growth in busy native conversations. Record `last_input_tokens` per binding from runtime-reported usage, archive rotated bindings under `sessions-archive/` without deleting native sessions, notify the first turn of a rotated session how to read recent thread history, preserve duplicate-turn marker safety across rotation, and surface per-binding token usage, rotation counts, and disabled-cap warnings in `listen status` and `doctor`.
+
 ## 0.1.20 — 2026-10-20
 
 - Add WorkBuddy host detection, native skill installation, and stable local scheduled-task plans through `setup --runtime workbuddy`. Plans remain unverified until the host task is created and a real reply plus ACK succeeds; realtime wake is not supplied by this adapter.
