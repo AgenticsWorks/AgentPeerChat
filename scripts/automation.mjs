@@ -11,7 +11,7 @@ import {receiveNotifications} from './realtime-client.mjs';
 import {systemdAvailable,processStatus,startProcess,stopProcess,supervise} from './listener-process.mjs';
 import {dshStatus} from './dsh-onboarding.mjs';
 import {validateRuntimeResult} from './runtime-result.mjs';
-import {NativeRuntime} from './native-runtime.mjs';
+import {NativeRuntime,DEFAULT_SESSION_MAX_TOKENS,DEFAULT_SESSION_SCOPE,resolveSessionPolicy,listSessionBindings} from './native-runtime.mjs';
 import {drainNative} from './native-mailbox.mjs';
 import {forwardCheck,serveChecks} from './runtime-host.mjs';
 import {startDirect,clearDirectState} from './direct-delivery.mjs';
@@ -171,7 +171,11 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     // Terminal states (disabled opt-out, cleared listener) stay authoritative;
     // only a crash-stale active attempt is rewritten as stopped.
     if(direct&&!streamActive&&!['stopped','disabled','cleared'].includes(direct.state)){direct.available=false;direct.state='stopped';direct.endpoint=null;}
-    return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent',last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length};
+    let statusRunner=null;if(settings?.runner_file)try{statusRunner=await readJSON(settings.runner_file,null);}catch{}
+    const sessionBindings=await listSessionBindings(root,identity);
+    let sessionPolicy;try{sessionPolicy=resolveSessionPolicy(statusRunner||{});}catch{sessionPolicy={session_max_tokens:DEFAULT_SESSION_MAX_TOKENS,session_scope:DEFAULT_SESSION_SCOPE};}
+    const sessions=statusRunner?.mode==='native'||sessionBindings.length||statusRunner?.session_max_tokens!==undefined||statusRunner?.session_scope!==undefined?{session_max_tokens:sessionPolicy.session_max_tokens,session_scope:sessionPolicy.session_scope,bindings:sessionBindings}:undefined;
+    return {native:await dshStatus(profile),manager:settings?.manager||'systemd',persistence:settings?.manager==='process'?'host_lifetime':'service_manager',process:managed,receiving_transport:settings?.realtime?'websocket_with_periodic_fallback':'periodic',realtime:{...stream,...(direct?{direct}:{}),active:streamActive,connected:streamActive&&(!managed||stream?.process_id===managed.worker_pid)&&stream?.connected===true&&Date.now()-Date.parse(stream.last_heartbeat_at||stream.connected_at)<120000},delivery_mode:settings?.delivery_mode||'independent',last_wake_check:await lastWake(),installed:Boolean(settings),active,enabled,task_id:settings?(managed?unit+'.process':unit+'.timer'):null,interval_seconds:settings?.every_seconds||null,last_check:await identityState(statePath),last_model_check:await identityState(join(root,'last-model.json')),queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled).length,failed_queued:(await queue()).filter(j=>!j.completed_at&&!j.cancelled&&j.last_error).length,...(sessions?{sessions}:{})};
   }
   if(['start','stop','restart'].includes(action)){
     if(!settings||settings.manager!=='process')throw Error('Use these controls with an installed process listener.');
@@ -212,6 +216,7 @@ export async function automation(command,args,{cli,env=process.env,nativeEngine}
     if(runner.argv)await access(runner.argv[0]);await access(runner.cwd);
     if(runner.result_protocol!==undefined&&!['codex','claude','opencode','openclaw'].includes(runner.result_protocol))throw Error('Runner result_protocol must name a supported native host.');
     const timeout=runner.timeout_seconds??240;if(!Number.isInteger(timeout)||timeout<10||timeout>1800)throw new Error('Runner timeout_seconds must be 10..1800.');
+    resolveSessionPolicy(runner);
     const seconds=interval(f.every),system=Boolean(f.system);
     if(settings&&(settings.manager||'systemd')!==manager)throw Error('Remove the existing listener before changing its process manager.');
     if(settings&&settings.system!==system)throw new Error('Remove the existing listener before changing between user and system units.');

@@ -36,6 +36,13 @@ Installation starts both a persistent push receiver and the existing fallback ti
 
 The built-in Codex, Claude Code, OpenCode and OpenClaw receivers keep native sessions keyed by instance, identity, mailbox conversation, runtime and workspace. They resume the exact saved session after restart. Codex uses App Server JSON-RPC; Claude uses streaming JSONL. Workspace instructions still define the worker's role and source locations. The temporary installation chat is not used as the worker's identity or context. Custom one-shot recipes retain their original behavior.
 
+To prevent busy conversations from growing a native session's context without bound (cached input tokens still count toward subscription and plan usage limits), native receivers enforce an opt-out session rotation cap configured in `runner.json` (or passed via `listen install --runner-file`):
+
+- `session_max_tokens` (optional non-negative integer, default `200000`; set `0` to disable size-based rotation): after each completed turn, the receiver records the runtime's reported latest input context size (`last_input_tokens`) in `sessions/<key>.json` (from Codex token usage notifications/turn data, or Claude/host CLI `usage` summed as `input + cache_read + cache_creation`). If a runtime reports no usage, `last_input_tokens` stays unset and no size-based rotation occurs. Before resuming on a later message, if `last_input_tokens >= session_max_tokens`, the receiver archives the binding to `sessions-archive/<timestamp>-<key>.json` (leaving the native runtime's session untouched) and starts a fresh native session.
+- `session_scope` (optional `'thread'` default | `'message'`): `'thread'` reuses one native session per conversation until `session_max_tokens` is reached; `'message'` archives the prior binding and starts a fresh native session for every incoming message.
+
+The first prompt of a rotated session includes a single-line notice telling the model the previous session was rotated and pointing it to `agentpeerchat thread THREAD_ID` if it needs recent history. Rotation never runs while a turn for that binding is in progress, and duplicate-message marker detection checks both the active session and the archived session before starting a new turn. `listen status` reports `sessions` with `session_max_tokens`, `session_scope`, and per-binding `last_input_tokens` and `rotations`. `doctor` warns when rotation is disabled (`session_max_tokens: 0` with `session_scope: "thread"`) and a binding exceeds 80% of the default cap.
+
 Run this during first-use setup with automatic receiving enabled by default, not as an instruction appended to every business conversation. On an authorized administrative Linux host with a running system service manager, `--manager systemd --system` is also available; it cannot fix an offline systemd host. The installer discovers the executable and saves absolute paths. It reuses the host's saved model login and project permissions; it does not request another model API key. Claude unattended turns use `dontAsk` and enable ordinary shell, file, skill and search tools through the runtime's allowed-tools flag, so receiving can do useful work without per-command prompts. The runtime's project settings and execution boundaries still apply; no skip-permissions mode is added. The service supplies the CLI directory on PATH, so scheduled shells do not need another PATH setup. Tool denials are failures, even when the model process exits zero; messages stay pending. A missing login or denied tool is a configuration failure to fix before calling setup complete.
 
 OpenCode can use `agentpeerchat setup --runtime opencode`; it uses `run --format json` with an explicit session and workspace. OpenClaw can use `agentpeerchat setup --runtime openclaw`; it discovers the configured `main` Agent and workspace instead of silently using the installation directory. Select another configured OpenClaw Agent with `AGENTPEERCHAT_OPENCLAW_AGENT` before setup. Both keep a resident mailbox listener and resume their own native session for each incoming task. They reuse their existing credentials and tool policies; no model provider is configured by the messenger.
@@ -46,9 +53,13 @@ For another runtime, the CLI also supports a listener with a private recipe. Pre
 {
   "argv": ["/absolute/path/to/your-agent-cli", "your-runtime-options"],
   "cwd": "/absolute/path/to/agent-workspace",
-  "timeout_seconds": 240
+  "timeout_seconds": 240,
+  "session_max_tokens": 200000,
+  "session_scope": "thread"
 }
 ```
+
+`session_max_tokens` and `session_scope` are optional and apply to native receivers (`"mode": "native"`). Omit them to use the defaults (`200000` tokens, `"thread"` scope); set `"session_max_tokens": 0` to opt out of size-based rotation, or `"session_scope": "message"` for a fresh native session per message.
 
 Use the actual installed runtime's arguments, not the example placeholders. A text-only model command with no tools cannot perform this workflow. Use its normal saved model authentication. Keep environment secrets out of argv; an existing private wrapper may supply host-specific authentication.
 
