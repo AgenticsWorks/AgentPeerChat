@@ -27,7 +27,7 @@ test('bounded pairing returns only status and reuses the private proof after app
  assert.deepEqual(notified,[],'The pairing client must not print directly on the pending path');
  const proofFile=join(directory,'pending-pairing.json');
  const proof=JSON.parse(await readFile(proofFile,'utf8'));
- assert.match(proof.token,/^agt_[a-f0-9]{64}$/);assert.equal((await stat(proofFile)).mode&0o777,0o600);
+ assert.match(proof.token,/^agt_[a-f0-9]{64}$/);if(process.platform!=='win32')assert.equal((await stat(proofFile)).mode&0o777,0o600);
  assert.ok(!JSON.stringify(first).includes(proof.token));
 
  approved=true;

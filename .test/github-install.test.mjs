@@ -15,7 +15,8 @@ test('a clean Git source install provides the CLI and scheduled receipt skill', 
   const committedPackage=spawnSync('git',['show',ref+':package.json'],{cwd:repository,encoding:'utf8'});
   assert.equal(committedPackage.status,0,committedPackage.stderr);
   const source='git+'+pathToFileURL(repository).href+'#'+ref;
-  const installed=spawnSync('npm',['install','--global','--prefix',scratch,source,'--loglevel','error'],{encoding:'utf8',timeout:150000});
+  const npm=process.platform==='win32'?'npm.cmd':'npm';
+  const installed=spawnSync(npm,['install','--global','--prefix',scratch,source,'--loglevel','error'],{encoding:'utf8',timeout:150000,shell:process.platform==='win32'});
   assert.equal(installed.status,0,installed.stderr||installed.error?.message);
   const cli=join(scratch,'bin','agentpeerchat');
   const version=spawnSync(cli,['--version'],{encoding:'utf8'});

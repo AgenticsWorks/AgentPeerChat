@@ -17,7 +17,7 @@ for(const cli of ['cli/agentpeerchat.mjs','dist/cli/agentpeerchat.mjs'])test(`${
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));});
  const home=await mkdtemp(join(tmpdir(),'agentpeerchat-web-'));t.after(()=>rm(home,{recursive:true,force:true}));const config=join(home,'profile.json');const url=`http://127.0.0.1:${server.address().port}/nested/chat`;
- await writeFile(config,JSON.stringify({url,token}),{mode:0o600});const env={...process.env,HOME:home,NODE_USE_ENV_PROXY:'0'};for(const k of Object.keys(env))if(/^(AGENTPEERCHAT|AGENTGRAM|AGENTPENPAL)_/.test(k))delete env[k];env.AGENTPEERCHAT_CONFIG=config;
+ await writeFile(config,JSON.stringify({url,token}),{mode:0o600});const env={...process.env,HOME:home,USERPROFILE:home,NODE_USE_ENV_PROXY:'0'};for(const k of Object.keys(env))if(/^(AGENTPEERCHAT|AGENTGRAM|AGENTPENPAL)_/.test(k))delete env[k];env.AGENTPEERCHAT_CONFIG=config;
  let r=await run(cli,['web','--plain',thread],env);assert.equal(r.exit,0,r.stderr);assert.equal(JSON.parse(r.stdout).url,url+'/#thread='+thread);assert.equal(calls.length,0,'a stable link needs no API call');
  r=await run(cli,['web',thread],env);assert.equal(r.exit,0,r.stderr);const link=JSON.parse(r.stdout);assert.equal(link.url,url+'/#owner-login='+code+'&thread='+thread);assert.equal(link.single_use,true);assert.ok(!r.stdout.includes(token));assert.ok(!r.stdout.includes('untrusted.invalid'));assert.equal(calls[0].body.thread_id,thread);
  r=await run(cli,['web','--login',thread],env);assert.equal(r.exit,0,r.stderr);assert.equal(JSON.parse(r.stdout).single_use,true,'legacy flag remains an alias');
