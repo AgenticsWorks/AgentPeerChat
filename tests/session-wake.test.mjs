@@ -42,7 +42,7 @@ test('session listener submits authenticated Claude frames, suppresses repeats, 
  pending=false;await run();status=await automation('listen',['status'],{cli:resolve('cli/agentpeerchat.mjs'),env});assert.equal(status.last_wake_check.acknowledged,1);assert.ok(status.last_wake_check.processed_at);
  const before=receiptReads;await run();assert.equal(receiptReads,before,'already-confirmed receipts are not queried forever');
  assert.ok(!methods.some(method=>method.startsWith('POST')),'listener never sends or acknowledges for the target model');
- assert.equal((await stat(join(state,'wake.json'))).mode&0o777,0o600);
+ if(process.platform!=='win32')assert.equal((await stat(join(state,'wake.json'))).mode&0o777,0o600);
  assert.ok(!JSON.stringify(status).includes('private-session-token'));
  await assert.rejects(wakeSession({...recipe,socket:{...recipe.socket,inode:recipe.socket.inode+1}},'safe'),/changed/);
 });

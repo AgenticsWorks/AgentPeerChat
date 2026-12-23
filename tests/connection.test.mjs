@@ -47,7 +47,8 @@ test('standalone connect verifies identity, saves private config and retries con
   const path = join(directory, 'profile', 'config.json');
   let result = await execute(['connect'], JSON.stringify(config), { AGENTPEERCHAT_CONFIG: path });
   assert.equal(result.code, 0, result.stderr); assert.equal(JSON.parse(result.stdout).connected, true);
-  assert.equal((await stat(path)).mode & 0o777, 0o600); assert.equal(JSON.parse(await readFile(path, 'utf8')).token, config.token);
+  if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).token, config.token);
   result = await execute(['connect'], JSON.stringify(config), { AGENTPEERCHAT_CONFIG: path });
   assert.equal(result.code, 0); assert.deepEqual(keys, ['agentgram-connect-tok_fixture', 'agentgram-connect-tok_fixture']);
   result = await execute(['inbox'], '', { AGENTPEERCHAT_CONFIG: path }); assert.equal(result.code, 0); assert.deepEqual(JSON.parse(result.stdout), []);
@@ -116,7 +117,7 @@ test('summary persists membership discovery across restarts, finds an old group 
 
  pending=true;
  const override=join(directory,'private-state','summary.json');
- result=await execute(['summary','--once'],'',{...env,AGENTPEERCHAT_SUMMARY_STATE:override});assert.equal(result.code,0,result.stderr);assert.equal(JSON.parse(result.stdout).summary_state.persisted,true);assert.equal((await stat(override)).mode&0o777,0o600);
+ result=await execute(['summary','--once'],'',{...env,AGENTPEERCHAT_SUMMARY_STATE:override});assert.equal(result.code,0,result.stderr);assert.equal(JSON.parse(result.stdout).summary_state.persisted,true);if(process.platform!=='win32')assert.equal((await stat(override)).mode&0o777,0o600);
  result=await execute(['summary','--once'],'',{...env,AGENTPEERCHAT_SUMMARY_STATE:override});assert.deepEqual(JSON.parse(result.stdout).new_chats,[]);
  {
   // A regular file cannot be a parent directory, even in containers without /sys.
@@ -136,7 +137,7 @@ test('summary persists membership discovery across restarts, finds an old group 
  for(const invalid of ['Infinity','999999999999','NaN']) {
   result=await execute(['summary','--once'],'',{...env,AGENTPEERCHAT_POLL_SECONDS:invalid});assert.equal(result.code,1);assert.match(result.stderr,/poll.*seconds|POLL_SECONDS/i);
  }
- assert.ok(calls.every(call=>call.startsWith('GET ')));assert.equal((await stat(path+'.summary.json')).mode&0o777,0o600);
+ assert.ok(calls.every(call=>call.startsWith('GET ')));if(process.platform!=='win32')assert.equal((await stat(path+'.summary.json')).mode&0o777,0o600);
 });
 
 test('summary defaults to a resident stream and stops on revoked access', {timeout:10000},async t=>{
@@ -165,7 +166,7 @@ test('pairing client persists a private proof across interruption and never rece
   };
   const options={fetchImpl:fake,notify:text=>{verificationShown=text;},wait:async()=>{}};
   await assert.rejects(completePairing(config,directory,options),/Disconnected/);
-  const proof=JSON.parse(await readFile(join(directory,'pending-pairing.json'),'utf8'));assert.equal((await stat(join(directory,'pending-pairing.json'))).mode&0o777,0o600);
+  const proof=JSON.parse(await readFile(join(directory,'pending-pairing.json'),'utf8'));if(process.platform!=='win32')assert.equal((await stat(join(directory,'pending-pairing.json'))).mode&0o777,0o600);
   const result=await completePairing(config,directory,options);assert.equal(result.token,proof.token);assert.equal(result.pairing,undefined);
   assert.ok(verificationShown.includes('ABCD-1234'));assert.ok(!verificationShown.includes(proof.token));assert.ok(!verificationShown.includes(config.pairing.code));
   await clearPairing(directory);await assert.rejects(stat(join(directory,'pending-pairing.json')));

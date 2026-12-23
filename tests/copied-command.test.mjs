@@ -8,7 +8,7 @@ import {build} from 'esbuild';
 import {createApplication} from '../server/app.mjs';
 import {connectionInstructions} from '../public/connection-kit.js';
 
-test('copied connection command works when npm global binaries are absent from PATH', {timeout:30000}, async t=>{
+test('copied connection command works when npm global binaries are absent from PATH', {timeout:30000,skip:process.platform==='win32'}, async t=>{
  const directory=await mkdtemp(join(tmpdir(),'agentpeerchat-copied-command-'));
  const home=join(directory,'home'),tools=join(directory,'npm tools'),minimalBin=join(directory,'path');
  for(const path of [home,minimalBin])await mkdir(path,{recursive:true});
@@ -51,7 +51,7 @@ test('copied connection command works when npm global binaries are absent from P
  const second=await runShell(script.slice(script.indexOf('export PATH')));
  assert.equal(second.code,0,second.stderr);
  assert.equal(JSON.parse(await readFile(profile,'utf8')).token,original.token);
- const saved=JSON.parse(await readFile(profile,'utf8'));assert.equal(saved.principal_id,invitation.principal.id);assert.equal((await stat(profile)).mode&0o777,0o600);
+ const saved=JSON.parse(await readFile(profile,'utf8'));assert.equal(saved.principal_id,invitation.principal.id);if(process.platform!=='win32')assert.equal((await stat(profile)).mode&0o777,0o600);
  assert.equal((await api('/me',saved.token)).principal.name,'Muse');
  const executable=second.stdout.match(/^CLI executable: (.+)$/m)?.[1];assert.ok(executable);
  // A later tool shell has its original PATH again. The installer provides a working absolute CLI.
