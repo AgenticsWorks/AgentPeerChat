@@ -27,7 +27,7 @@ test('a clean Git source install provides the CLI and scheduled receipt skill', 
   assert.equal(skill.status,0,skill.stderr||skill.error?.message);
   const committedSkill=spawnSync('git',['show',ref+':skills/agentpeerchat/SKILL.md'],{cwd:repository,encoding:'utf8'});
   assert.equal(committedSkill.status,0,committedSkill.stderr);
-  assert.equal(skill.stdout,committedSkill.stdout+'\n','the Git package must include the complete skill from the exact installed revision');
+  assert.equal(skill.stdout.replaceAll('\r\n','\n'),committedSkill.stdout.replaceAll('\r\n','\n')+'\n','the Git package must include the complete skill from the exact installed revision');
   const help=run(['--help']);
   assert.equal(help.status,0,help.stderr||help.error?.message);
   assert.match(help.stdout,/summary/);

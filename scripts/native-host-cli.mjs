@@ -7,7 +7,7 @@ export async function hostCliTurn({runner,root,prompt,binding,save,checkpoint,en
  if(checkpoint?.save)await checkpoint.save({phase:'running',native_id:binding?.native_id});
  try{
   const output=await new Promise((resolve,reject)=>{
-   const child=spawn(runner.argv[0],argv,{cwd:runner.cwd,env:{...env,PWD:runner.cwd},stdio:['pipe','pipe','pipe']});let stdout='',tail='',failed=false,saves=Promise.resolve(),kill;
+   const child=spawn(runner.argv[0],[...runner.argv.slice(1),...argv],{cwd:runner.cwd,env:{...env,PWD:runner.cwd},stdio:['pipe','pipe','pipe']});let stdout='',tail='',failed=false,saves=Promise.resolve(),kill;
    const stop=()=>{failed=true;child.kill('SIGTERM');kill=setTimeout(()=>child.kill('SIGKILL'),3000);kill.unref();};const timer=setTimeout(stop,runner.timeout_seconds*1000);signal?.addEventListener('abort',stop,{once:true});if(signal?.aborted)stop();
    child.stdout.on('data',chunk=>{stdout+=chunk;if(stdout.length>2*1024*1024)return stop();if(host==='opencode'){tail+=chunk;let end;while((end=tail.indexOf('\n'))>=0){const line=tail.slice(0,end);tail=tail.slice(end+1);try{const event=JSON.parse(line);if(event.sessionID&&!binding){binding={native_id:event.sessionID,runtime:host};saves=saves.then(()=>save(binding));}}catch{}}}});
    child.stderr.on('data',()=>{});child.on('error',()=>{failed=true;});child.on('close',async code=>{clearTimeout(timer);clearTimeout(kill);signal?.removeEventListener('abort',stop);try{await saves;if(code!==0||failed)throw Error('Native host failed; messages remain pending.');resolve(stdout);}catch(error){reject(error);}});child.stdin.on('error',()=>{});child.stdin.end(host==='opencode'?prompt:'');
