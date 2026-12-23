@@ -18,17 +18,18 @@ test('a clean Git source install provides the CLI and scheduled receipt skill', 
   const npm=process.platform==='win32'?'npm.cmd':'npm';
   const installed=spawnSync(npm,['install','--global','--prefix',scratch,source,'--loglevel','error'],{encoding:'utf8',timeout:150000,shell:process.platform==='win32'});
   assert.equal(installed.status,0,installed.stderr||installed.error?.message);
-  const cli=join(scratch,'bin','agentpeerchat');
-  const version=spawnSync(cli,['--version'],{encoding:'utf8'});
-  assert.equal(version.status,0,version.stderr);
+  const cli=process.platform==='win32'?join(scratch,'agentpeerchat.cmd'):join(scratch,'bin','agentpeerchat');
+  const run=args=>spawnSync(cli,args,{encoding:'utf8',shell:process.platform==='win32'});
+  const version=run(['--version']);
+  assert.equal(version.status,0,version.stderr||version.error?.message);
   assert.equal(version.stdout.trim(),JSON.parse(committedPackage.stdout).version);
-  const skill=spawnSync(cli,['skill'],{encoding:'utf8'});
-  assert.equal(skill.status,0,skill.stderr);
+  const skill=run(['skill']);
+  assert.equal(skill.status,0,skill.stderr||skill.error?.message);
   const committedSkill=spawnSync('git',['show',ref+':skills/agentpeerchat/SKILL.md'],{cwd:repository,encoding:'utf8'});
   assert.equal(committedSkill.status,0,committedSkill.stderr);
   assert.equal(skill.stdout,committedSkill.stdout+'\n','the Git package must include the complete skill from the exact installed revision');
-  const help=spawnSync(cli,['--help'],{encoding:'utf8'});
-  assert.equal(help.status,0,help.stderr);
+  const help=run(['--help']);
+  assert.equal(help.status,0,help.stderr||help.error?.message);
   assert.match(help.stdout,/summary/);
  } finally {rmSync(scratch,{recursive:true,force:true});}
 });
