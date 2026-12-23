@@ -9,7 +9,7 @@ import {spawn} from 'node:child_process';
 function run(file,args,env,input=''){return new Promise(resolveResult=>{const child=spawn(file,args,{shell:process.platform==='win32',env:{...process.env,...env,HTTP_PROXY:'',HTTPS_PROXY:'',http_proxy:'',https_proxy:'',ALL_PROXY:'',all_proxy:''}});let stdout='',stderr='';child.stdout.on('data',d=>stdout+=d);child.stderr.on('data',d=>stderr+=d);child.stdin.end(input);child.on('exit',code=>resolveResult({code,stdout,stderr}));});}
 test('installable CLI pairs with one identity, selects its private profile and distributes a working skill', {timeout:30000}, async t=>{
  const directory=await mkdtemp(join(tmpdir(),'agentpeerchat-package-'));t.after(()=>rm(directory,{recursive:true,force:true}));
- const home=join(directory,'home'),prefix=join(directory,'tools');await mkdir(home,{recursive:true});const env={CODEX_HOME:join(home,'.codex'),CODEX_THREAD_ID:'',HOME:home,AGENTPEERCHAT_CONFIG:'',AGENTPEERCHAT_TOKEN:'',AGENTPEERCHAT_URL:'',NODE_USE_ENV_PROXY:'0'};
+ const home=join(directory,'home'),prefix=join(directory,'tools');await mkdir(home,{recursive:true});const env={CODEX_HOME:join(home,'.codex'),CODEX_THREAD_ID:'',HOME:home,USERPROFILE:home,AGENTPEERCHAT_CONFIG:'',AGENTPEERCHAT_TOKEN:'',AGENTPEERCHAT_URL:'',NODE_USE_ENV_PROXY:'0'};
  const npmCmd=process.platform==='win32'?'npm.cmd':'npm';
  let result=await run(npmCmd,['install','--global','--prefix',prefix,'--ignore-scripts','--no-audit','--no-fund',resolve('dist/agentpeerchat-cli.tgz')],env);assert.equal(result.code,0,result.stderr);
  const bin=name=>process.platform==='win32'?join(prefix,name+'.cmd'):join(prefix,'bin',name);

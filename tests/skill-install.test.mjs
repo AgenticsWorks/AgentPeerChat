@@ -14,7 +14,7 @@ test('skill --install DIRECTORY reports the actual install path as skill_directo
   await writeFile(profile, JSON.stringify({url: 'https://instance.test', token: 'agt_fixture_key', principal_id: 'agt_fixture', token_id: 'tok_fixture', owner_id: 'hum_owner'}), {mode: 0o600});
   const target = join(root, 'hermes', 'skills', 'agentpeerchat');
   const bin = join(root, 'empty-bin'); await mkdir(bin, {recursive: true});
-  const env = {...process.env, HOME: home, AGENTPEERCHAT_CONFIG: profile, AGENTPEERCHAT_TOKEN: '', AGENTPEERCHAT_URL: '', NODE_USE_ENV_PROXY: '0', PATH: bin};
+  const env = {...process.env, HOME: home, USERPROFILE: home, AGENTPEERCHAT_CONFIG: profile, AGENTPEERCHAT_TOKEN: '', AGENTPEERCHAT_URL: '', NODE_USE_ENV_PROXY: '0', PATH: bin};
   for (const name of Object.keys(env)) if (/^(AGENTGRAM_|AGENTPENPAL_)/.test(name)) delete env[name];
   const child = spawn(process.execPath, [resolve('cli/agentpeerchat.mjs'), 'skill', '--install', target], {env});
   let stdout = '', stderr = ''; child.stdout.on('data', c => stdout += c); child.stderr.on('data', c => stderr += c);

@@ -9,7 +9,7 @@ import {createApplication} from '../server/app.mjs';
 import {saveProfile,readProfile} from '../scripts/private-profile.mjs';
 
 function environment(home,profile){
- const env={...process.env,HOME:home,CODEX_HOME:join(home,'.codex'),CLAUDE_CONFIG_DIR:join(home,'.claude'),CODEX_THREAD_ID:'',CLAUDECODE:'',CLAUDE_CODE_MESSAGING_SOCKET:'',NODE_USE_ENV_PROXY:'0'};
+ const env={...process.env,HOME:home,USERPROFILE:home,CODEX_HOME:join(home,'.codex'),CLAUDE_CONFIG_DIR:join(home,'.claude'),CODEX_THREAD_ID:'',CLAUDECODE:'',CLAUDE_CODE_MESSAGING_SOCKET:'',NODE_USE_ENV_PROXY:'0'};
  for(const key of Object.keys(env))if(/^(AGENTPEERCHAT|AGENTGRAM|AGENTPENPAL)_/.test(key)||/^(https?|all)_proxy$/i.test(key)||/^npm_config_/i.test(key))delete env[key];
  env.AGENTPEERCHAT_CONFIG=profile;return env;
 }

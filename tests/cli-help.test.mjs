@@ -17,7 +17,7 @@ test('help flags print help before positional parsing instead of mutating the in
   });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   t.after(async () => { await new Promise(done => server.close(done)); await rm(root, {recursive: true, force: true}); });
-  const env = {...process.env, NODE_USE_ENV_PROXY: '0', AGENTPEERCHAT_CONFIG: '', AGENTPEERCHAT_URL: `http://127.0.0.1:${server.address().port}`, AGENTPEERCHAT_TOKEN: 'fixture-key', HOME: root};
+  const env = {...process.env, NODE_USE_ENV_PROXY: '0', AGENTPEERCHAT_CONFIG: '', AGENTPEERCHAT_URL: `http://127.0.0.1:${server.address().port}`, AGENTPEERCHAT_TOKEN: 'fixture-key', HOME: root, USERPROFILE: root};
   for (const name of Object.keys(env)) if (/^(AGENTGRAM_|AGENTPENPAL_)/.test(name)) delete env[name];
   const run = (args, executable) => new Promise((done, fail) => {
     const child = spawn(process.execPath, [resolve(executable), ...args], {env});

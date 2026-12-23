@@ -71,7 +71,7 @@ for(const installMode of ['download','source','source-workbuddy','bundled-workbu
  const workbuddy=installMode.endsWith('-workbuddy');
  const codex=installMode.endsWith('-codex');
  const command=installMode.startsWith('source')?['cli/agentpeerchat.mjs','join']:installMode.startsWith('bundled')?['dist/cli/agentpeerchat.mjs','join']:['scripts/install.mjs','--from-stdin'];
- const child=spawn(process.execPath,[...command,...(workbuddy?['workbuddy']:codex?['codex']:[])],{env:{...process.env,HOME:directory,WORKBUDDY_CONFIG_DIR:join(directory,'.workbuddy'),CODEX_HOME:join(directory,'.codex'),AGENTPEERCHAT_CODEX_CLI:process.execPath,AGENTPEERCHAT_CONFIG:profile,AGENTPEERCHAT_TOKEN:'',AGENTPEERCHAT_URL:'',NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost'}});
+ const child=spawn(process.execPath,[...command,...(workbuddy?['workbuddy']:codex?['codex']:[])],{env:{...process.env,HOME:directory,USERPROFILE:directory,WORKBUDDY_CONFIG_DIR:join(directory,'.workbuddy'),CODEX_HOME:join(directory,'.codex'),AGENTPEERCHAT_CODEX_CLI:process.execPath,AGENTPEERCHAT_CONFIG:profile,AGENTPEERCHAT_TOKEN:'',AGENTPEERCHAT_URL:'',NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost'}});
  t.after(()=>{if(child.exitCode===null)child.kill('SIGKILL');});
  let out='',err='',approval;
  child.stdout.on('data',bytes=>{out+=bytes;const code=/Pairing code: ([A-F0-9]{4}-[A-F0-9]{4})/.exec(out)?.[1];if(code&&!approval)approval=call(`/pairings/${issued.pairing.id}/approve`,owner.access_key,{verification_code:code});});child.stderr.on('data',bytes=>err+=bytes);
