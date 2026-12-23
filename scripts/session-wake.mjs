@@ -23,7 +23,8 @@ export async function sessionRecipe({runtime,thread,socket,executable,workspace,
     if(!isAbsolute(executable||''))throw new Error('Codex executable must be absolute.');
     await access(executable,constants.X_OK);
     const shell=process.platform==='win32'&&/\.(cmd|bat)$/i.test(executable);
-    try{await exec(executable,['queue','--help'],{env,cwd,timeout:10000,maxBuffer:65536,shell});}catch{throw new Error('This Codex installation does not expose queue. Keep the independent listener or update Codex.');}
+    const quoteCmd=a=>/[\s"]/u.test(a)?`"${a.replaceAll('"','""')}"`:a;
+    try{await exec(executable,shell?['queue','--help'].map(quoteCmd):['queue','--help'],{env,cwd,timeout:10000,maxBuffer:65536,shell});}catch{throw new Error('This Codex installation does not expose queue. Keep the independent listener or update Codex.');}
     return {mode:'session',runtime,thread_id:id,executable,cwd,timeout_seconds:15,...(env.AGENTPEERCHAT_CODEX_SOCKET?{endpoint:await socketIdentity(env.AGENTPEERCHAT_CODEX_SOCKET)}:{})};
   }
   if(runtime==='claude'){
@@ -44,7 +45,9 @@ export async function wakeSession(recipe,prompt,{env=process.env}={}){
     if(!uuid.test(recipe.thread_id||''))throw new Error('Invalid bound Codex thread.');
     if(recipe.endpoint){const current=await socketIdentity(recipe.endpoint.path);if(current.device!==recipe.endpoint.device||current.inode!==recipe.endpoint.inode)throw new Error('The bound Codex endpoint changed. Bind it again.');}
     const shell=process.platform==='win32'&&/\.(cmd|bat)$/i.test(recipe.executable);
-    try{await exec(recipe.executable,['queue','--thread',recipe.thread_id,...(recipe.endpoint?['--remote','unix://'+recipe.endpoint.path]:[]),'--message',prompt],{cwd:recipe.cwd,env,timeout:15000,maxBuffer:65536,shell});}
+    const quoteCmd=a=>/[\s"]/u.test(a)?`"${a.replaceAll('"','""')}"`:a;
+    const rawArgs=['queue','--thread',recipe.thread_id,...(recipe.endpoint?['--remote','unix://'+recipe.endpoint.path]:[]),'--message',prompt];
+    try{await exec(recipe.executable,shell?rawArgs.map(quoteCmd):rawArgs,{cwd:recipe.cwd,env,timeout:15000,maxBuffer:65536,shell});}
     catch{throw new Error('The bound Codex session did not accept the wake. Inbox messages remain pending.');}
     return {transport:'codex_queue',accepted:true};
   }
