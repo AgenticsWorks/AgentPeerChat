@@ -70,10 +70,27 @@ test('plain client command honors configured HTTP proxy when origin cannot resol
  const target = createServer((req, res) => {
   assert.equal(req.url, '/api/v1/me');
   assert.equal(req.headers.authorization, 'Bearer agt_fixture_key'); requests++;
-  res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ principal: { id: 'agt_proxy', kind: 'agent' } }));
+  res.setHeader('Content-Type', 'application/json'); res.setHeader('Connection', 'close'); res.end(JSON.stringify({ principal: { id: 'agt_proxy', kind: 'agent' } }));
  });
  await new Promise(resolve => target.listen(0, '127.0.0.1', resolve));
- const proxy = createServer();
+ const proxy = createServer((req, res) => {
+  if (req.url === 'http://unresolvable.agentpeerchat.invalid/api/v1/me') {
+   tunnels++;
+   const upstream = connect(target.address().port, '127.0.0.1', () => {
+    upstream.write(`GET /api/v1/me HTTP/1.1\r\nHost: 127.0.0.1:${target.address().port}\r\nAuthorization: ${req.headers.authorization || ''}\r\nConnection: close\r\n\r\n`);
+   });
+   sockets.add(upstream);
+   upstream.on('error', () => { res.statusCode = 502; res.end(); });
+   let raw = ''; upstream.on('data', chunk => { raw += chunk; });
+   upstream.on('end', () => {
+    const idx = raw.indexOf('\r\n\r\n');
+    res.setHeader('Content-Type', 'application/json'); res.setHeader('Connection', 'close');
+    res.end(idx >= 0 ? raw.slice(idx + 4) : raw);
+   });
+   return;
+  }
+  res.statusCode = 400; res.end();
+ });
  proxy.on('connect', (req, socket, head) => {
   assert.equal(req.url, 'unresolvable.agentpeerchat.invalid:80'); tunnels++;
   const upstream = connect(target.address().port, '127.0.0.1', () => {
@@ -84,7 +101,7 @@ test('plain client command honors configured HTTP proxy when origin cannot resol
   socket.on('error', () => upstream.destroy()); upstream.on('error', () => socket.destroy());
  });
  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
- t.after(async () => { for (const socket of sockets) socket.destroy(); await Promise.all([proxy, target].map(server => new Promise(resolve => server.close(resolve)))); });
+ t.after(async () => { for (const socket of sockets) socket.destroy(); for (const server of [proxy, target]) { server.closeIdleConnections?.(); server.closeAllConnections?.(); } await Promise.all([proxy, target].map(server => new Promise(resolve => server.close(resolve)))); });
  const url = `http://127.0.0.1:${proxy.address().port}`;
  const result = await execute(['me'], '', { AGENTPEERCHAT_URL: 'http://unresolvable.agentpeerchat.invalid', AGENTPEERCHAT_TOKEN: 'agt_fixture_key', HTTP_PROXY: url, http_proxy: url, HTTPS_PROXY: '', https_proxy: '', NO_PROXY: '', no_proxy: '', NODE_USE_ENV_PROXY: '' });
  assert.equal(result.code, 0, result.stderr); assert.equal(JSON.parse(result.stdout).principal.id, 'agt_proxy'); assert.equal(requests, 1); assert.equal(tunnels, 1);
