@@ -10,7 +10,10 @@ import {automation} from '../scripts/automation.mjs';
 const thread='11111111-1111-4111-8111-111111111111';
 test('Codex wake binds an exact session UUID and calls queue without creating or acknowledging work',async t=>{
  const root=await mkdtemp(join(tmpdir(),'agentpeerchat-queue-'));t.after(()=>rm(root,{recursive:true,force:true}));
- const exe=join(root,'codex');await writeFile(exe,`#!/usr/bin/env node\nimport {writeFileSync} from 'node:fs';if(!process.argv.includes('--help'))writeFileSync(${JSON.stringify(join(root,'called.json'))},JSON.stringify(process.argv.slice(2)));`,{mode:0o700});
+ const script=join(root,'codex.mjs');await writeFile(script,`import {writeFileSync} from 'node:fs';if(!process.argv.includes('--help'))writeFileSync(${JSON.stringify(join(root,'called.json'))},JSON.stringify(process.argv.slice(2)));`);
+ const exe=process.platform==='win32'?join(root,'codex.cmd'):join(root,'codex');
+ if(process.platform==='win32')await writeFile(exe,`@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+ else await writeFile(exe,`#!/usr/bin/env node\nimport {writeFileSync} from 'node:fs';if(!process.argv.includes('--help'))writeFileSync(${JSON.stringify(join(root,'called.json'))},JSON.stringify(process.argv.slice(2)));`,{mode:0o700});
  const recipe=await sessionRecipe({runtime:'codex',thread:'current',executable:exe,workspace:root,env:{...process.env,CODEX_THREAD_ID:thread}});
  assert.equal(recipe.thread_id,thread);await wakeSession(recipe,'safe wake notification');
  assert.deepEqual(JSON.parse(await readFile(join(root,'called.json'),'utf8')),['queue','--thread',thread,'--message','safe wake notification']);
