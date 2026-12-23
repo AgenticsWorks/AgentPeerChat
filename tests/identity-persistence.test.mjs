@@ -23,14 +23,16 @@ function run(file,args,env,input=''){
 
 // A clean HOME replacement tests the client recovery contract, not any vendor's disk policy.
 test('packaged CLI restores the same identity after deleting the entire original runtime HOME',{timeout:60000},async t=>{
- const directory=await mkdtemp(join(tmpdir(),'agentpeerchat-identity-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+ const directory=await mkdtemp(join(tmpdir(),'agentpeerchat-identity-'));
+ let app;
+ t.after(async()=>{try{if(app)await app.close();}finally{await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:100});}});
  const profile=join(directory,'private-disk','identity.json'),homeA=join(directory,'runtime-a'),homeB=join(directory,'runtime-b');
  await mkdir(homeA);await mkdir(homeB);
  const bundle=await build({entryPoints:['src/index.ts'],bundle:true,format:'esm',platform:'node',write:false});
  const worker=(await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'))).default;
  const secret='identity-recovery-private-test-setup';
- const app=await createApplication({worker,setupSecret:secret,publicUrl:'http://127.0.0.1',databasePath:join(directory,'server.sqlite'),assetsDirectory:resolve('public'),migrationsDirectory:resolve('migrations')});
- await new Promise(done=>app.server.listen(0,'127.0.0.1',done));t.after(()=>app.close());
+ app=await createApplication({worker,setupSecret:secret,publicUrl:'http://127.0.0.1',databasePath:join(directory,'server.sqlite'),assetsDirectory:resolve('public'),migrationsDirectory:resolve('migrations')});
+ await new Promise(done=>app.server.listen(0,'127.0.0.1',done));
  const base='http://127.0.0.1:'+app.server.address().port;
  const reference=await fetch(base+'/references/identity-persistence.md');assert.equal(reference.status,200);
  assert.equal(await reference.text(),await readFile('skills/agentpeerchat/references/identity-persistence.md','utf8'));

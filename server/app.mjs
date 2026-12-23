@@ -53,5 +53,18 @@ export async function createApplication({ worker, databasePath, setupSecret, pub
     }
   });
   server.requestTimeout = 30000; server.headersTimeout = 15000;
-  return { server, database, async close() { await new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose())); database.close(); } };
+  return {
+    server,
+    database,
+    async close() {
+      const closed = new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
+      try {
+        await closed;
+      } finally {
+        database.close();
+      }
+    }
+  };
 }
