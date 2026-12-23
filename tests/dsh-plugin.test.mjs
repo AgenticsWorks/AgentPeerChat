@@ -25,7 +25,7 @@ async function fixture(t,{pending=[message()],failReply=false,failAck=false,runT
 test('DSH replies before ACK and persists the exact reply privately',async t=>{
  const f=await fixture(t);await f.bridge.trigger();assert.equal(f.work,1);assert.equal(f.sends.length,1);assert.equal(f.acks.length,1);
  assert.equal(f.sends[0].body.reply_to,'msg_one');assert.equal(f.sends[0].idempotencyKey,'dsh-reply-msg_one');
- assert.equal((await stat(join(f.root,'receipts/msg_one.json'))).mode&0o777,0o600);
+ if (process.platform !== 'win32') assert.equal((await stat(join(f.root,'receipts/msg_one.json'))).mode&0o777,0o600);
  assert.ok(!JSON.stringify(f.bridge.status).includes(identity.token));
 });
 test('an offline start recovers through the same channel before starting model work',async t=>{

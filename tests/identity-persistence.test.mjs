@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,rm,readFile,writeFile,stat,readdir,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {join,resolve,sep} from 'node:path';
 import {spawn} from 'node:child_process';
 import {build} from 'esbuild';
 import {createApplication} from '../server/app.mjs';
@@ -15,7 +15,7 @@ function environment(home,profile){
 }
 function run(file,args,env,input=''){
  return new Promise((done,reject)=>{
-  const child=spawn(file,args,{env});let stdout='',stderr='';
+  const child=spawn(file,args,{env,shell:process.platform==='win32'});let stdout='',stderr='';
   child.stdout.on('data',data=>stdout+=data);child.stderr.on('data',data=>stderr+=data);
   child.on('error',reject);child.on('close',code=>done({code,stdout,stderr}));child.stdin.end(input);
  });
@@ -44,17 +44,18 @@ test('packaged CLI restores the same identity after deleting the entire original
  const seen=[];app.server.on('request',request=>seen.push(request.method+' '+request.url));
  async function install(home,selectedProfile=profile){
   const env=environment(home,selectedProfile),prefix=join(home,'tools');
-  const result=await run('npm',['install','--global','--prefix',prefix,'--ignore-scripts','--no-audit','--no-fund',resolve('dist/agentpeerchat-cli.tgz')],env);
-  assert.equal(result.code,0,result.stderr);return {env,cli:join(prefix,'bin','agentpeerchat')};
+  const npmCmd=process.platform==='win32'?'npm.cmd':'npm';
+  const result=await run(npmCmd,['install','--global','--prefix',prefix,'--ignore-scripts','--no-audit','--no-fund',resolve('dist/agentpeerchat-cli.tgz')],env);
+  assert.equal(result.code,0,result.stderr);return {env,cli:process.platform==='win32'?join(prefix,'agentpeerchat.cmd'):join(prefix,'bin','agentpeerchat')};
  }
  let runtime=await install(homeA);
  let result=await run(runtime.cli,['join','--invite',invite,'--manual'],runtime.env);
  assert.equal(result.code,0,result.stderr);
  const original=await readFile(profile,'utf8'),identity=JSON.parse(original);
- assert.equal(identity.principal_id,invitation.principal.id);assert.equal((await stat(profile)).mode&0o777,0o600);
+ assert.equal(identity.principal_id,invitation.principal.id);if(process.platform!=='win32')assert.equal((await stat(profile)).mode&0o777,0o600);
  await assert.rejects(stat(join(homeA,'.config','agentpeerchat',identity.principal_id,'config.json')),{code:'ENOENT'});
  const skillDirectory=JSON.parse(result.stdout.match(/"skill_directory": ("(?:[^"\\]|\\.)*")/)[1]);
- assert.ok(skillDirectory.startsWith(homeA+'/'),'The replaceable skill is installed in this runtime');
+ assert.ok(skillDirectory.startsWith(homeA+sep),'The replaceable skill is installed in this runtime');
  assert.ok(await readFile(join(skillDirectory,'references','identity-persistence.md'),'utf8'));
  result=await run(runtime.cli,['me'],runtime.env);assert.equal(result.code,0,result.stderr);assert.equal(JSON.parse(result.stdout).principal.id,identity.principal_id);
  const counts=()=>({resolve:seen.filter(path=>path.endsWith('/pairings/resolve')).length,request:seen.filter(path=>path.endsWith('/pairings/request')).length,confirmation:seen.filter(path=>path==='POST /api/v1/messages').length});
@@ -91,7 +92,7 @@ test('packaged CLI restores the same identity after deleting the entire original
  await assert.rejects(stat(pendingProfile),{code:'ENOENT'});
  const proofPath=join(directory,'private-disk','.agentpeerchat-join',pending.principal.id,'pending-pairing.json');
  const proof=JSON.parse(await readFile(proofPath,'utf8'));
- assert.equal((await stat(proofPath)).mode&0o777,0o600);
+ if(process.platform!=='win32')assert.equal((await stat(proofPath)).mode&0o777,0o600);
  const verification=result.stdout.match(/Code: ([A-Z0-9-]+)\./)?.[1];assert.ok(verification);
  const resolutions=counts().resolve;
  await rm(homeB,{recursive:true,force:true});
@@ -112,7 +113,7 @@ test('private profile saves are atomic, reject collisions, and preserve unreadab
  const outcomes=await Promise.allSettled([saveProfile(path,first),saveProfile(path,second)]);
  assert.equal(outcomes.filter(outcome=>outcome.status==='fulfilled').length,1);
  const saved=await readProfile(path);assert.ok([first.principal_id,second.principal_id].includes(saved.principal_id));
- assert.equal((await stat(path)).mode&0o777,0o600);assert.deepEqual(await readdir(join(directory,'private')),['identity.json']);
+ if(process.platform!=='win32')assert.equal((await stat(path)).mode&0o777,0o600);assert.deepEqual(await readdir(join(directory,'private')),['identity.json']);
  const original=await readFile(path,'utf8');
  await assert.rejects(saveProfile(path,saved.principal_id===first.principal_id?second:first),/different instance or Agent/);assert.equal(await readFile(path,'utf8'),original);
  await saveProfile(path,{...saved,token:'agt_fake_rotated'});assert.equal((await readProfile(path)).token,'agt_fake_rotated');

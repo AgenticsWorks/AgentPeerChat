@@ -18,7 +18,7 @@ export async function savePrivate(path,value){
 }
 export async function loadIdentity(path){
  if(!isAbsolute(path||''))throw Error('Configure an absolute private AgentPeerChat profile path.');
- const info=await stat(path);if(info.mode&0o077)throw Error('The AgentPeerChat identity file must be private (chmod 600).');
+ const info=await stat(path);if(process.platform!=='win32'&&(info.mode&0o077))throw Error('The AgentPeerChat identity file must be private (chmod 600).');
  if(process.getuid&&info.uid!==process.getuid())throw Error('The identity must belong to the DSH OS user.');
  const identity=JSON.parse(await readFile(path,'utf8')),url=new URL(identity.url);
  if(!/^agt_[A-Za-z0-9_]+$/.test(identity.principal_id||'')||typeof identity.token!=='string'||!identity.token)throw Error('Invalid AgentPeerChat identity.');

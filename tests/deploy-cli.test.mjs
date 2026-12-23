@@ -53,7 +53,8 @@ test('deploy reuses the database and secret on reruns, preserves private permiss
   const first = JSON.parse(await readFile(path)); assert.equal(first.SETUP_SECRET.length, 64);
   assert.ok(!result.stdout.includes(first.SETUP_SECRET)); assert.ok(!result.stderr.includes(first.SETUP_SECRET));
   await chmod(path, 0o644); result = await run(directory); assert.equal(result.code, 0);
-  assert.equal((await stat(path)).mode & 0o777, 0o600); assert.deepEqual(JSON.parse(await readFile(path)), first);
+  if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(await readFile(path)), first);
   const invoked = await calls(directory);
   assert.deepEqual(invoked.map(args => args.slice(0, 2)), [['d1', 'create'], ['d1', 'migrations'], ['deploy', '--secrets-file'], ['d1', 'migrations'], ['deploy', '--secrets-file']]);
   assert.ok(invoked.filter(args => args[1] === 'migrations').every(args => args.includes('DB') && args.includes('--remote')));
@@ -79,6 +80,6 @@ test('agent-assisted deploy initializes the owner and saves its private link wit
  });await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
  const args=['--owner','Owner','--url','http://127.0.0.1:'+server.address().port];
  const first=await run(directory,{},args);assert.equal(first.code,0,first.stderr);assert.ok(!first.stdout.includes(key));assert.ok(!first.stderr.includes(key));
- const file=join(directory,'.wrangler/owner-access.json'),saved=JSON.parse(await readFile(file));assert.equal(saved.access_key,key);assert.equal((await stat(file)).mode&0o777,0o600);
+ const file=join(directory,'.wrangler/owner-access.json'),saved=JSON.parse(await readFile(file));assert.equal(saved.access_key,key);if(process.platform!=='win32')assert.equal((await stat(file)).mode&0o777,0o600);
  assert.equal((await run(directory,{},args)).code,0);assert.equal(setupCalls,1);
 });
