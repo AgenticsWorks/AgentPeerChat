@@ -20,7 +20,7 @@ test('server persists messages, acknowledgments and keys across restart; HTTP pr
  }
  try {
   await start();
-  assert.equal((await stat(join(directory, 'store.sqlite'))).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(join(directory, 'store.sqlite'))).mode & 0o777, 0o600);
   const owner = await call('/api/v1/setup', { method: 'POST', body: { name: 'Owner', setup_secret: secret } }); assert.equal(owner.status, 201);
   const key = owner.data.access_key;
   const agent = await call('/api/v1/agents', { method: 'POST', key, body: { name: 'Agent' } }); assert.equal(agent.status, 201);
@@ -71,13 +71,13 @@ for(const installMode of ['download','source','source-workbuddy','bundled-workbu
  const workbuddy=installMode.endsWith('-workbuddy');
  const codex=installMode.endsWith('-codex');
  const command=installMode.startsWith('source')?['cli/agentpeerchat.mjs','join']:installMode.startsWith('bundled')?['dist/cli/agentpeerchat.mjs','join']:['scripts/install.mjs','--from-stdin'];
- const child=spawn(process.execPath,[...command,...(workbuddy?['workbuddy']:codex?['codex']:[])],{env:{...process.env,HOME:directory,WORKBUDDY_CONFIG_DIR:join(directory,'.workbuddy'),CODEX_HOME:join(directory,'.codex'),AGENTPEERCHAT_CODEX_CLI:process.execPath,AGENTPEERCHAT_CONFIG:profile,AGENTPEERCHAT_TOKEN:'',AGENTPEERCHAT_URL:'',NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost'}});
+ const child=spawn(process.execPath,[...command,...(workbuddy?['workbuddy']:codex?['codex']:[])],{env:{...process.env,HOME:directory,USERPROFILE:directory,WORKBUDDY_CONFIG_DIR:join(directory,'.workbuddy'),CODEX_HOME:join(directory,'.codex'),AGENTPEERCHAT_CODEX_CLI:process.execPath,AGENTPEERCHAT_CONFIG:profile,AGENTPEERCHAT_TOKEN:'',AGENTPEERCHAT_URL:'',NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost'}});
  t.after(()=>{if(child.exitCode===null)child.kill('SIGKILL');});
  let out='',err='',approval;
  child.stdout.on('data',bytes=>{out+=bytes;const code=/Pairing code: ([A-F0-9]{4}-[A-F0-9]{4})/.exec(out)?.[1];if(code&&!approval)approval=call(`/pairings/${issued.pairing.id}/approve`,owner.access_key,{verification_code:code});});child.stderr.on('data',bytes=>err+=bytes);
  child.stdin.end(JSON.stringify({url,principal_id:issued.principal.id,pairing:issued.pairing,owner_id:owner.principal.id}));
  const result=await new Promise(resolve=>child.on('close',resolve));await approval;assert.equal(result,0,err);
- const saved=JSON.parse(await readFile(profile,'utf8'));assert.equal(saved.pairing,undefined);assert.equal((await stat(profile)).mode&0o777,0o600);assert.ok(!out.includes(saved.token));
+ const saved=JSON.parse(await readFile(profile,'utf8'));assert.equal(saved.pairing,undefined);if(process.platform!=='win32')assert.equal((await stat(profile)).mode&0o777,0o600);assert.ok(!out.includes(saved.token));
  assert.equal((await call('/me',saved.token)).principal.id,issued.principal.id);
  if(workbuddy){
   const setup=JSON.parse(await readFile(profile+'.onboarding.json','utf8'));

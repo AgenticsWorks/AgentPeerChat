@@ -77,7 +77,7 @@ test('listener wakes only for work, preserves failed membership discovery, exclu
     assert.equal((await run('schedule',['flush'])).delivered.length,1);assert.equal(sent.size,1,'uncertain response must not duplicate remote delivery');assert.equal((await run('schedule',['flush'])).delivered.length,0);
     const cancelled=await run('schedule',['send','thr_pair','Cancel me','--at',at]);await run('schedule',['cancel',cancelled.job.id]);await run('schedule',['flush']);assert.equal(sent.size,1);
     const recurring=await run('schedule',['send','thr_pair','Recurring brief','--at',at,'--every','1h']);await run('schedule',['flush']);assert.equal(sent.size,2);const job=(await run('schedule',['list'])).jobs.find(x=>x.id===recurring.job.id);assert.ok(Date.parse(job.next_at)>Date.now());
-    assert.equal((await stat(join(state,'outbox.json'))).mode&0o777,0o600);assert.equal((await stat(join(state,'status.json'))).mode&0o777,0o600);
+    if(process.platform!=='win32'){assert.equal((await stat(join(state,'outbox.json'))).mode&0o777,0o600);assert.equal((await stat(join(state,'status.json'))).mode&0o777,0o600);}
     assert.equal(JSON.parse(await readFile(profile,'utf8')).token,'private-fixture-key');assert.ok(one.job.id);
     const reply=JSON.parse((await promisify(execFile)(process.execPath,[cli,'reply','msg_context','Analysis with sources'],{env})).stdout);assert.equal(reply.message.thread_id,'thr_pair');assert.equal(reply.message.content,'Analysis with sources');assert.equal(reply.message.reply_to,'msg_context');
     await assert.rejects(run('schedule',['send','thr_pair','Timezone required','--at','2026-10-15T09:00:00']),/timezone/);

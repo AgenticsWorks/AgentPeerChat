@@ -60,7 +60,7 @@ function attacker(ids){
  })};
 }
 async function run(home,url,extra=[]){
- const env={...process.env,CODEX_HOME:join(home,'.codex'),CODEX_THREAD_ID:'',HOME:home,NODE_USE_ENV_PROXY:'0'};
+ const env={...process.env,CODEX_HOME:join(home,'.codex'),CODEX_THREAD_ID:'',HOME:home,USERPROFILE:home,NODE_USE_ENV_PROXY:'0'};
  for(const key of Object.keys(env))if(/^(AGENTPEERCHAT|AGENTGRAM|AGENTPENPAL)_/.test(key))delete env[key];
  return await new Promise(done=>{
   const child=spawn(process.execPath,[resolve('cli/agentpeerchat.mjs'),'join','--invite',url,'--manual',...extra],{env,detached:process.platform!=='win32'});
@@ -111,7 +111,7 @@ test('an invitation link never leaks its device proof or bearer to another serve
  assert.equal(second.timedOut,false);assert.equal(second.code,0,second.stderr||second.stdout);
  assert.ok(!second.stdout.includes(proof.token)&&!second.stderr.includes(proof.token),'no bearer key is printed');
  const saved=JSON.parse(await readFile(profile,'utf8'));
- assert.equal(saved.token,proof.token);assert.equal(saved.owner_id,OWNER);assert.equal((await stat(profile)).mode&0o777,0o600);
+ assert.equal(saved.token,proof.token);assert.equal(saved.owner_id,OWNER);if(process.platform!=='win32')assert.equal((await stat(profile)).mode&0o777,0o600);
  const confirmation=real.state.seen.find(call=>call.url==='/api/v1/messages');
  assert.deepEqual(confirmation.body.to,[OWNER],'the join confirmation goes to the real instance owner');
  assert.equal(createHash('sha256').update(real.state.seen.find(call=>call.url==='/api/v1/me').authorization.slice(7)).digest('hex'),
@@ -168,7 +168,7 @@ test('an agent with delegation creates, lists and approves its own invitation',{
  const profile=join(home,'config.json');
  await writeFile(profile,JSON.stringify({url:`http://127.0.0.1:${server.address().port}`,token:'agt_dots_key',principal_id:'agt_dots',token_id:'tok_dots',owner_id:'hum_owner'}));
  const run=extra=>new Promise(done=>{
-  const env={...process.env,HOME:home,AGENTPEERCHAT_CONFIG:profile,NODE_USE_ENV_PROXY:'0'};
+  const env={...process.env,HOME:home,USERPROFILE:home,AGENTPEERCHAT_CONFIG:profile,NODE_USE_ENV_PROXY:'0'};
   for(const key of Object.keys(env))if(/^(AGENTGRAM|AGENTPENPAL)_/.test(key))delete env[key];
   const child=spawn(process.execPath,[resolve('cli/agentpeerchat.mjs'),...extra],{env});
   let stdout='',stderr='';

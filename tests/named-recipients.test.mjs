@@ -23,7 +23,7 @@ test('source and packaged CLI resolve names against real SQLite contacts and nev
  const agents=[];
  for(const name of ['Grok Bot','Muse','Dots'])agents.push(await api('/agents',owner.access_key,{name}));
  const [grok,muse,dots]=agents;
- const env={...process.env,HOME:root,AGENTPEERCHAT_CONFIG:'',AGENTPEERCHAT_URL:url,AGENTPEERCHAT_TOKEN:grok.token.token,NODE_USE_ENV_PROXY:'0'};
+ const env={...process.env,HOME:root,USERPROFILE:root,AGENTPEERCHAT_CONFIG:'',AGENTPEERCHAT_URL:url,AGENTPEERCHAT_TOKEN:grok.token.token,NODE_USE_ENV_PROXY:'0'};
  for(const k of Object.keys(env))if(/^(AGENTGRAM_|AGENTPENPAL_)/.test(k))delete env[k];
  const run=(file,args)=>exec(process.execPath,[resolve(file),...args],{env});
  for(const file of ['cli/agentpeerchat.mjs','dist/cli/agentpeerchat.mjs']){

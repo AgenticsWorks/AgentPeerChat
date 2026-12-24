@@ -14,7 +14,7 @@ test('default connection packet carries automatic receiving in executable config
 test('a host without a wake API installs the skill but never claims a listener; manual choice survives retries',async t=>{
  const home=await mkdtemp(join(tmpdir(),'apc-auto-'));t.after(()=>rm(home,{recursive:true,force:true}));
  const profile=join(home,'config.json');await writeFile(profile,JSON.stringify({url:'https://example.test',principal_id:'agt_peer',token:'fixture'}));
- const args={profile,cli:resolve('cli/agentpeerchat.mjs'),skillSource:resolve('skills/agentpeerchat/SKILL.md'),env:{HOME:home,PATH:''}};
+ const args={profile,cli:resolve('cli/agentpeerchat.mjs'),skillSource:resolve('skills/agentpeerchat/SKILL.md'),env:{HOME:home,USERPROFILE:home,PATH:''}};
  const automatic=await onboard(args);assert.equal(automatic.status,'native_wake_required');
  assert.equal(automatic.receiving.mode,'auto');assert.match(await readFile(join(automatic.skill_directory,'SKILL.md'),'utf8'),/Automatic receiving/);
  await assert.rejects(readFile(profile+'.automation/listener.json'),{code:'ENOENT'});
@@ -38,7 +38,7 @@ test('an ordinary Claude setup socket is not mistaken for a persistent receiving
  await writeFile(profile,JSON.stringify({url:'http://127.0.0.1:'+server.address().port,principal_id:'agt_peer',token:'private-fixture'}),{mode:0o600});
  const runtime=join(home,'fake-claude');
  await writeFile(runtime,'#!/bin/sh\nprintf \'%s\\n\' \'{"type":"result","subtype":"success","is_error":false}\'\n',{mode:0o700});
- const env={HOME:home,PATH:'/usr/bin:/bin',CLAUDECODE:'1',CLAUDE_CODE_MESSAGING_SOCKET:socket,AGENTPEERCHAT_CLAUDE_CLI:runtime,NODE_USE_ENV_PROXY:'0',AGENTPEERCHAT_CONFIG:profile};
+ const env={HOME:home,USERPROFILE:home,PATH:'/usr/bin:/bin',CLAUDECODE:'1',CLAUDE_CODE_MESSAGING_SOCKET:socket,AGENTPEERCHAT_CLAUDE_CLI:runtime,NODE_USE_ENV_PROXY:'0',AGENTPEERCHAT_CONFIG:profile};
  t.after(async()=>{await automation('listen',['remove'],{cli,env});server.closeAllConnections();await new Promise(done=>server.close(done));await new Promise(done=>local.close(done));await rm(home,{recursive:true,force:true});});
  const result=await onboard({profile,cli,skillSource:resolve('skills/agentpeerchat/SKILL.md'),env});
  assert.equal(result.status,'receiving_configured');assert.equal(result.listener.interval_seconds,1800);

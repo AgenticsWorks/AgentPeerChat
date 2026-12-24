@@ -65,7 +65,7 @@ test('CLI wake setup uses only authenticated read routes, keeps preferences, nev
  const result=await run(setup);assert.equal(result.code,0,result.stderr);
  const report=JSON.parse(result.stdout);
  assert.equal(report.native_wake.fallback.interval_minutes,75);
- assert.ok(report.native_wake.prompt.includes('installed-skill/SKILL.md'));
+ assert.ok(/installed-skill[\\/]+SKILL\.md/.test(report.native_wake.prompt));
  assert.equal(report.native_wake.installed,false);assert.equal(report.native_wake.verified,false);assert.equal(report.status,'native_wake_required');
  assert.deepEqual(report.verification,{state:'verified',message_id:'msg_fixture',thread_id:'thr_fixture',created_at:'2026-11-05T12:00:00.000Z',reply_at:'2026-11-05T12:00:10.000Z',acked_at:'2026-11-05T12:00:11.000Z'});assert.equal(report.source,'private');
  for(const value of ['private-fixture-access-key','DO-NOT-ECHO'])assert.ok(!result.stdout.includes(value));

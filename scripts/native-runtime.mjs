@@ -117,7 +117,7 @@ export class NativeRuntime {
 async function taskCheckpoint(checkpoint,patch){if(checkpoint?.save){Object.assign(checkpoint,patch);await checkpoint.save(patch);}}
 async function workspaceTurn(cwd,signal,work){
  const root=join(tmpdir(),'agentpeerchat-workspaces-'+(process.getuid?.()??'user'));await mkdir(root,{recursive:true,mode:0o700});
- const {lstat}=await import('node:fs/promises');const info=await lstat(root);if(!info.isDirectory()||info.mode&0o077||process.getuid&&info.uid!==process.getuid())throw Error('Workspace lock directory must be private.');
+ const {lstat}=await import('node:fs/promises');const info=await lstat(root);if(!info.isDirectory()||(process.platform!=='win32'&&(info.mode&0o077))||process.getuid&&info.uid!==process.getuid())throw Error('Workspace lock directory must be private.');
  const path=join(root,createHash('sha256').update(resolve(cwd)).digest('hex')+'.json');let file;
  while(!file){
   if(signal?.aborted)throw Error('Receiver stopped before this workspace became available.');
