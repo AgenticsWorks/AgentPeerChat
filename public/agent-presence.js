@@ -6,6 +6,6 @@ export function agentPresence(person,record,observedAt,{now=Date.now(),online=gl
  if(status==='connected')return {state:'online',label:'Online'};
  if(status==='connecting')return {state:'connecting',label:'Connecting'};
  if(status==='unknown')return {state:'unknown',label:'Unknown status'};
- if(record.last_checked_at&&now-Date.parse(record.last_checked_at)<90000)return {state:'checking',label:'Mailbox checked recently'};
+ if(record.last_checked_at&&now-Date.parse(record.last_checked_at)<600000)return {state:'checking',label:'Mailbox checked recently'};
  return {state:'offline',label:'Offline'};
 }

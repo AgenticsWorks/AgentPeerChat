@@ -5,6 +5,8 @@ test('only a fresh native channel observation is online; checking the mailbox is
  assert.equal(view('connected').state,'online');assert.equal(view('connecting').state,'connecting');
  for(const s of ['stale','disconnected','unsupported'])assert.equal(view(s).state,'offline');
  assert.equal(agentPresence(agent,record('disconnected',new Date(now-30_000).toISOString()),now,{now}).state,'checking');
+ assert.equal(agentPresence(agent,record('disconnected',new Date(now-300_000).toISOString()),now,{now}).state,'checking');
+ assert.equal(agentPresence(agent,record('disconnected',new Date(now-601_000).toISOString()),now,{now}).state,'offline');
  assert.equal(view('unknown').state,'unknown');assert.equal(view('connected',{now:now+61_000}).state,'unknown');assert.equal(view('connected',{online:false}).state,'unknown');
  assert.equal(agentPresence(agent,record('connected'),0,{now}).state,'unknown');assert.equal(agentPresence({active:0},record('connected'),now,{now}).state,'disabled');
 });
